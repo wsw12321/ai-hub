@@ -10708,9 +10708,12 @@ function providerAccountPath(account, action = "") {
   return `/admin/me/providers/${encodeURIComponent(account.provider)}/accounts/${encodeURIComponent(account.id)}${action ? `/${action}` : ""}`;
 }
 
+// Only the egress binding needs a recent verification; status, alias,
+// limits and refresh need just the session.
 async function providerAccountWrite(account, action, payload, message, method = "PUT") {
   const current = providersIdentityCurrent();
-  await sensitiveAction(() => api(providerAccountPath(account, action), {method, body: JSON.stringify(payload)}, current), current);
+  const request = () => api(providerAccountPath(account, action), {method, body: JSON.stringify(payload)}, current);
+  await (action === "egress" ? sensitiveAction(request, current) : request());
   if (!current()) return;
   notice(message, "ok");
   await loadMyProviders();
@@ -10718,7 +10721,7 @@ async function providerAccountWrite(account, action, payload, message, method = 
 
 async function providerAccountQuota(account, card) {
   const current = providersIdentityCurrent();
-  const result = await sensitiveAction(() => api(providerAccountPath(account, "quota"), {method: "POST", body: "{}"}, current), current);
+  const result = await api(providerAccountPath(account, "quota"), {method: "POST", body: "{}"}, current);
   if (!current()) return;
   const host = card.querySelector(".provider-quota");
   const windows = Array.isArray(result?.windows) ? result.windows : [];

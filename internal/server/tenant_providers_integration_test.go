@@ -72,7 +72,7 @@ func (c *fakeTenantCPA) serve(w http.ResponseWriter, r *http.Request) {
 func TestTenantProvidersHTTPPostgresIntegration(t *testing.T) {
 	f := newInvitationHTTPFixture(t)
 	ctx := context.Background()
-	alice, _, aliceCookie := profileHTTPMember(t, f, "tenant-alice")
+	alice, aliceSession, aliceCookie := profileHTTPMember(t, f, "tenant-alice")
 	bob, _, bobCookie := profileHTTPMember(t, f, "tenant-bob")
 	cpa := &fakeTenantCPA{ownership: "credential_ownership_v1"}
 	sidecar := httptest.NewServer(http.HandlerFunc(cpa.serve))
@@ -158,6 +158,18 @@ func TestTenantProvidersHTTPPostgresIntegration(t *testing.T) {
 		f.send(t, "PUT", member+id+"/status", map[string]any{"enabled": false}, aliceCookie, 404)
 		f.send(t, "POST", member+id+"/refresh", map[string]any{}, aliceCookie, 404)
 		f.send(t, "DELETE", member+id, map[string]any{}, aliceCookie, 404)
+	}
+	// Account settings need only the session; changing egress, removing an
+	// account or adding a credential still needs a recent verification.
+	if _, err := f.s.store.DB().ExecContext(ctx, `UPDATE sessions SET recently_verified_at=now()-interval '6 minutes' WHERE id=$1`, aliceSession.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.send(t, "PUT", member+aliceAccount+"/alias", map[string]any{"alias": "mine"}, aliceCookie, 200)
+	f.send(t, "PUT", member+aliceAccount+"/egress", map[string]any{"egress_server_id": nil}, aliceCookie, 403)
+	f.send(t, "DELETE", member+aliceAccount, map[string]any{}, aliceCookie, 403)
+	f.send(t, "POST", "/admin/me/providers/codex/credentials", map[string]any{}, aliceCookie, 403)
+	if err := f.s.store.MarkSessionVerified(ctx, aliceSession.ID, time.Now().UTC()); err != nil {
+		t.Fatal(err)
 	}
 	// The Owner's routes manage platform accounts only.
 	f.send(t, "PUT", "/admin/upstream-accounts/"+aliceAccount+"/alias", map[string]any{"alias": "owner"}, f.cookie, 404)
