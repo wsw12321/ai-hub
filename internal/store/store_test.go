@@ -24,8 +24,9 @@ func TestEmbeddedMigrationsCoverRequiredSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EmbeddedMigrations: %v", err)
 	}
-	if len(migrations) != 58 {
-		t.Fatalf("migration count = %d, want 58", len(migrations))
+	const wantMigrations = 59
+	if len(migrations) != wantMigrations {
+		t.Fatalf("migration count = %d, want %d", len(migrations), wantMigrations)
 	}
 	var sql string
 	for _, migration := range migrations {
