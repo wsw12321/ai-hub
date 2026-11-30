@@ -266,6 +266,16 @@ Gateway 用与 Owner 查询相同的非自动读数写入额度守卫，并要�
 
 ### 升级 CPA
 
+GitHub Actions 的 **CPA upgrade build** 每天北京时间 08:17 检查上游最新稳定 Release，
+也可在 Actions 页面手动运行。同一主版本有比仓库锁定版本更新的发布时，工作流在临时检出中
+生成候选版本差异，构建 `codex-compat` 并运行镜像探针。相同或更旧的版本跳过构建；
+跨主版本会报错，提示维护者检查 Go 模块路径。仓库仍锁定旧版时，下次运行会再次尝试。
+
+候选差异生成后可在这次运行的 Artifacts 下载 `cpa-upgrade-<版本>`（保留 14 天）。
+解压后在对应的仓库 revision 运行 `git apply --check cpa-upgrade.patch`，
+再用 `git apply cpa-upgrade.patch` 应用。补丁在构建前保存，构建和探针的结果见同一次运行。
+维护者按下列步骤复核模型、价格与缓存隔离，再通过升级 PR 和现有发布流程上线。
+
 1. 在 `deploy/codex-compat/plugin.lock.json` 中更新 tag、commit、模型目录摘要
    （上游 `internal/registry/models/models.json` 的 SHA-256）和镜像标签，在
    `docker-compose.yml` 中更新 tag、commit 和镜像标签，在 `plugin.Dockerfile` 中更新模型

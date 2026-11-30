@@ -1,0 +1,92 @@
+name: CPA upgrade build
+
+on:
+  schedule:
+    - cron: '17 0 * * *' # 08:17 Asia/Shanghai
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/cpa-upgrade.yml'
+      - 'scripts/prepare-cpa-candidate.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cpa-upgrade-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check-release:
+    runs-on: ubuntu-24.04
+    outputs:
+      candidate: ${{ steps.release.outputs.candidate }}
+      go-version: ${{ steps.release.outputs.go-version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compare the latest stable release with the deployment lock
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          lock=deploy/codex-compat/plugin.lock.json
+          current=$(jq -er .tag "$lock")
+          latest=$(gh api repos/router-for-me/CLIProxyAPI/releases/latest --jq .tag_name)
+          if [[ ! $latest =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Unexpected stable release tag: $latest" >&2
+            exit 1
+          fi
+          printf 'Locked CPA: `%s`. Upstream release: `%s`.\n' "$current" "$latest" >> "$GITHUB_STEP_SUMMARY"
+          if dpkg --compare-versions "${latest#v}" le "${current#v}"; then
+            echo 'The lock already covers this release. Skipping the build.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [[ ${latest%%.*} != "${current%%.*}" ]]; then
+            echo 'CPA major version changed. Review the plugin module path before building.' >&2
+            exit 1
+          fi
+          echo "candidate=$latest" >> "$GITHUB_OUTPUT"
+          go_version=$(jq -er .go_version "$lock")
+          echo "go-version=$go_version" >> "$GITHUB_OUTPUT"
+
+  build-candidate:
+    needs: check-release
+    if: needs.check-release.outputs.candidate != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CPA_TAG: ${{ needs.check-release.outputs.candidate }}
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version: ${{ needs.check-release.outputs.go-version }}
+          cache: false
+      - name: Prepare the candidate pins and review patch
+        run: |
+          set -euo pipefail
+          python3 scripts/prepare-cpa-candidate.py "$CPA_TAG"
+          git diff --check
+          git diff --binary > "$RUNNER_TEMP/cpa-upgrade.patch"
+          git diff --stat >> "$GITHUB_STEP_SUMMARY"
+      - name: Save candidate patch for review
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cpa-upgrade-${{ env.CPA_TAG }}
+          path: ${{ runner.temp }}/cpa-upgrade.patch
+          if-no-files-found: error
+          retention-days: 14
+      - name: Verify candidate and build CPA with plugin end-to-end tests
+        run: |
+          set -euo pipefail
+          python3 -m unittest scripts.tests.test_cpa_plugin_deploy
+          cp deploy/env.example .env
+          ./scripts/compose.sh --progress plain build codex-compat
+      - name: Run the CPA image probes
+        run: ./scripts/test-cpa-plugin-image.sh
