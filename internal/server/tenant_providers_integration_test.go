@@ -91,7 +91,7 @@ func (c *fakeTenantCPA) serve(w http.ResponseWriter, r *http.Request) {
 func TestTenantProvidersHTTPPostgresIntegration(t *testing.T) {
 	f := newInvitationHTTPFixture(t)
 	ctx := context.Background()
-	alice, _, aliceCookie := profileHTTPMember(t, f, "tenant-alice")
+	alice, aliceSession, aliceCookie := profileHTTPMember(t, f, "tenant-alice")
 	bob, _, bobCookie := profileHTTPMember(t, f, "tenant-bob")
 	cpa := &fakeTenantCPA{ownership: "credential_ownership_v1"}
 	sidecar := httptest.NewServer(http.HandlerFunc(cpa.serve))
@@ -198,6 +198,18 @@ func TestTenantProvidersHTTPPostgresIntegration(t *testing.T) {
 		f.send(t, "POST", member+id+"/refresh", map[string]any{}, aliceCookie, 404)
 		f.send(t, "DELETE", member+id, map[string]any{}, aliceCookie, 404)
 	}
+	// Account settings need only the session; changing egress, removing an
+	// account or adding a credential still needs a recent verification.
+	if _, err := f.s.store.DB().ExecContext(ctx, `UPDATE sessions SET recently_verified_at=now()-interval '6 minutes' WHERE id=$1`, aliceSession.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.send(t, "PUT", member+aliceAccount+"/alias", map[string]any{"alias": "mine"}, aliceCookie, 200)
+	f.send(t, "PUT", member+aliceAccount+"/egress", map[string]any{"egress_server_id": nil}, aliceCookie, 403)
+	f.send(t, "DELETE", member+aliceAccount, map[string]any{}, aliceCookie, 403)
+	f.send(t, "POST", "/admin/me/providers/codex/credentials", map[string]any{}, aliceCookie, 403)
+	if err := f.s.store.MarkSessionVerified(ctx, aliceSession.ID, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
 	// The Owner's routes manage platform accounts only.
 	f.send(t, "PUT", "/admin/upstream-accounts/"+aliceAccount+"/alias", map[string]any{"alias": "owner"}, f.cookie, 404)
 	f.send(t, "PUT", "/admin/upstream-accounts/"+aliceAccount+"/status", map[string]any{"enabled": false}, f.cookie, 404)
@@ -241,6 +253,23 @@ func TestTenantProvidersHTTPPostgresIntegration(t *testing.T) {
 	created := invitationResponse(t, f.send(t, "POST", "/admin/me/egress-servers", node("8.8.8.8"), aliceCookie, 201))["server"].(map[string]any)
 	nodeID := created["id"].(string)
 	f.send(t, "POST", "/admin/me/egress-servers", node("8.8.4.4"), aliceCookie, 409)
+	// Only the Owner reads or changes the domain allowlist; a member's listing
+	// never carries it, and a refused name does not reveal the list.
+	f.send(t, "GET", "/admin/egress-allowed-domains", nil, aliceCookie, 403)
+	f.send(t, "PUT", "/admin/egress-allowed-domains", map[string]any{"domains": []string{"proxy.example.com"}}, aliceCookie, 403)
+	if listing := invitationResponse(t, f.send(t, "GET", "/admin/me/egress-servers", nil, aliceCookie, 200)); listing["allowed_domains"] != nil || listing["max_allowed_domains"] != nil {
+		t.Fatalf("member listing exposes the allowlist: %v", listing)
+	}
+	if _, ok := invitationResponse(t, f.send(t, "GET", "/admin/egress-allowed-domains", nil, f.cookie, 200))["domains"].([]any); !ok {
+		t.Fatal("owner allowlist response has no domain list")
+	}
+	if _, ok := invitationResponse(t, f.send(t, "GET", "/admin/egress-servers", nil, f.cookie, 200))["allowed_domains"].([]any); !ok {
+		t.Fatal("owner egress listing has no allowlist")
+	}
+	f.send(t, "PUT", "/admin/egress-allowed-domains", map[string]any{"domains": []string{"localhost"}}, f.cookie, 400)
+	if refused := f.send(t, "POST", "/admin/me/egress-servers", node("refused.example.com"), aliceCookie, 400); !strings.Contains(refused.Body.String(), "egress_domain_not_allowed") || strings.Contains(refused.Body.String(), "example.com") {
+		t.Fatalf("refused name body %s", refused.Body.String())
+	}
 	if servers := invitationResponse(t, f.send(t, "GET", "/admin/me/egress-servers", nil, bobCookie, 200))["servers"].([]any); len(servers) != 0 {
 		t.Fatalf("bob sees nodes %v", servers)
 	}

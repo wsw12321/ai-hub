@@ -145,6 +145,12 @@ func (s *Server) tenantProviderRoutes() {
 	write := func(h http.Handler) http.Handler {
 		return s.browserOrigin(s.requireRecentVerification(s.requireMarketplaceMember(s.operationAudit("tenant_provider.operation", h))))
 	}
+	// manage is for account settings and checks that add no credential,
+	// change no egress and remove no account. They need a session and the
+	// Origin check, but not the five-minute re-verification.
+	manage := func(h http.Handler) http.Handler {
+		return s.browserOrigin(s.requireSession(s.requireMarketplaceMember(s.operationAudit("tenant_provider.operation", h))))
+	}
 	provider := func(h http.HandlerFunc) http.Handler { return s.tenantProvider(h) }
 
 	s.mux.Handle("GET /admin/me/providers", read(s.limitTenant("providers", 30, time.Minute, http.HandlerFunc(s.myProviders))))
@@ -158,13 +164,13 @@ func (s *Server) tenantProviderRoutes() {
 	}
 	s.mux.Handle("POST /admin/me/providers/{provider}/suppliers", write(suppliers(s.saveModelSupplier)))
 	s.mux.Handle("PUT /admin/me/providers/{provider}/suppliers/{id}", write(suppliers(s.saveModelSupplier)))
-	s.mux.Handle("PUT /admin/me/providers/{provider}/accounts/{id}/status", write(provider(s.setUpstreamAccountStatus)))
-	s.mux.Handle("PUT /admin/me/providers/{provider}/accounts/{id}/alias", write(provider(s.setUpstreamAccountAlias)))
-	s.mux.Handle("PUT /admin/me/providers/{provider}/accounts/{id}/concurrent-limit", write(provider(s.setUpstreamAccountConcurrentLimit)))
-	s.mux.Handle("PUT /admin/me/providers/{provider}/accounts/{id}/allocation-weight", write(provider(s.setUpstreamAccountAllocationWeight)))
+	s.mux.Handle("PUT /admin/me/providers/{provider}/accounts/{id}/status", manage(provider(s.setUpstreamAccountStatus)))
+	s.mux.Handle("PUT /admin/me/providers/{provider}/accounts/{id}/alias", manage(provider(s.setUpstreamAccountAlias)))
+	s.mux.Handle("PUT /admin/me/providers/{provider}/accounts/{id}/concurrent-limit", manage(provider(s.setUpstreamAccountConcurrentLimit)))
+	s.mux.Handle("PUT /admin/me/providers/{provider}/accounts/{id}/allocation-weight", manage(provider(s.setUpstreamAccountAllocationWeight)))
 	s.mux.Handle("PUT /admin/me/providers/{provider}/accounts/{id}/egress", write(provider(s.setAccountEgress)))
-	s.mux.Handle("POST /admin/me/providers/{provider}/accounts/{id}/refresh", write(s.limitTenant("refresh", 20, time.Minute, provider(s.cpaRefresh))))
-	s.mux.Handle("POST /admin/me/providers/{provider}/accounts/{id}/quota", write(s.limitTenant("quota", 20, time.Minute, provider(s.cpaQuota))))
+	s.mux.Handle("POST /admin/me/providers/{provider}/accounts/{id}/refresh", manage(s.limitTenant("refresh", 20, time.Minute, provider(s.cpaRefresh))))
+	s.mux.Handle("POST /admin/me/providers/{provider}/accounts/{id}/quota", manage(s.limitTenant("quota", 20, time.Minute, provider(s.cpaQuota))))
 	s.mux.Handle("DELETE /admin/me/providers/{provider}/accounts/{id}", write(provider(s.cpaDelete)))
 
 	s.mux.Handle("GET /admin/me/egress-servers", read(http.HandlerFunc(s.egressServersJSON)))
