@@ -144,6 +144,60 @@ func TestMarketplacePostgresIntegration(t *testing.T) {
 		return count
 	}
 
+	t.Run("all-local sale waives commission and mixed renewal pays the current rate", func(t *testing.T) {
+		seller, buyer := member("local-seller"), member("local-buyer")
+		credit(buyer, "30")
+		const base = "https://gateway.example/v1"
+		id := account(seller, "supplier")
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO model_suppliers(account_id,base_url,key_ciphertext,models)
+			VALUES($1,$2,'opaque','["billing-priced-model"]')`, id, base); err != nil {
+			t.Fatal(err)
+		}
+		plan := review(submit(seller, create(seller, "Local gateway", "10")), true, "")
+		buy := PurchaseBillingPlanParams{BillingWriteParams: billingIntegrationWrite(t, buyer.ID, "local buy", now),
+			UserID: buyer.ID, PlanID: plan.ID, PlanVersion: plan.Version, PeriodCount: 1,
+			LocalSupplierBases: []string{base}, AcknowledgeThirdParty: true}
+		tx, err := s.PurchaseBillingPlan(ctx, buy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertSale := func(kind, rate, fee, net string) {
+			t.Helper()
+			var matches int
+			err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM marketplace_sales WHERE plan_id=$1 AND kind=$2
+				AND commission_rate=$3 AND commission_usd=$4 AND net_usd=$5 AND gross_usd=10`, plan.ID, kind, rate, fee, net).Scan(&matches)
+			if err != nil || matches != 1 {
+				t.Fatalf("%s matched %d sales: %v", kind, matches, err)
+			}
+		}
+		assertSale("purchase", "0", "0", "10")
+		account(seller, "oauth")
+		if _, err := s.PurchaseBillingPlan(ctx, buy); err != nil || saleCount(plan) != 1 {
+			t.Fatalf("replay after scope changed: %v", err)
+		}
+		renew := RenewBillingSubscriptionParams{BillingWriteParams: billingIntegrationWrite(t, buyer.ID, "mixed renewal", now),
+			UserID: buyer.ID, SubscriptionID: tx.Subscription.ID, PlanVersion: plan.Version,
+			SubscriptionConfigVersion: tx.Subscription.ConfigVersion, PeriodCount: 1,
+			LocalSupplierBases: []string{base}, AcknowledgeThirdParty: true}
+		if _, err := s.RenewBillingSubscription(ctx, renew); err != nil {
+			t.Fatal(err)
+		}
+		assertSale("renewal", "0.1", "1", "9")
+		if balance(seller) != "19.000000000000" || balance(buyer) != "10.000000000000" {
+			t.Fatalf("seller=%s buyer=%s", balance(seller), balance(buyer))
+		}
+
+		// Explicit selection excludes the seller's other, official account.
+		if _, err := s.SetPlanProviderScope(ctx, SetPlanProviderScopeParams{PlanID: plan.ID, SellerUserID: seller.ID,
+			ActorUserID: seller.ID, Mode: PlanProviderScopeSelected, AccountIDs: []string{id}}); err != nil {
+			t.Fatal(err)
+		}
+		buy.OperationID = billingIntegrationWrite(t, buyer.ID, "selected scope", now).OperationID
+		if _, err := s.PurchaseBillingPlan(ctx, buy); err != nil || balance(seller) != "29.000000000000" {
+			t.Fatalf("selected-only sale: %v, seller=%s", err, balance(seller))
+		}
+	})
+
 	t.Run("review lifecycle decides what is on sale", func(t *testing.T) {
 		seller := member("lifecycle")
 		account(seller, "oauth")

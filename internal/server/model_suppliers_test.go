@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -131,5 +133,84 @@ func TestMixedOfficialScopeUsesSingleAuthorizedAccount(t *testing.T) {
 			!slices.Equal(pinned[0].AccountIDs, []string{test.account}) {
 			t.Fatalf("unexpected dispatch scope: %+v", pinned)
 		}
+	}
+}
+
+func TestLocalSupplierMatchesOnlyConfiguredBase(t *testing.T) {
+	s := &Server{mux: http.NewServeMux()}
+	s.config.PublicURL, _ = url.Parse("https://Gateway.Example:443/prefix/")
+	for _, tc := range []struct {
+		raw, version string
+		local        bool
+	}{
+		{"https://GATEWAY.example:443/prefix/v1/", "v1", true},
+		{"https://gateway.example/prefix", "v1beta", true},
+		{"https://gateway.example/v1", "v1", false},
+		{"https://gateway.example/prefix/extra", "v1", false},
+		{"https://gateway.example.other.example/prefix", "v1", false},
+	} {
+		base, ok := egress.SupplierBaseURL(tc.raw, tc.version)
+		if !ok {
+			t.Fatal(tc.raw)
+		}
+		_, local := s.localSupplierClient("supplier", base, tc.version)
+		if local != tc.local || local && base.Path != "/"+tc.version {
+			t.Errorf("%s: local=%v path=%s", tc.raw, local, base.Path)
+		}
+	}
+}
+
+func TestLocalSupplierStreamsUntilClosed(t *testing.T) {
+	type privateKey struct{}
+	ctx := context.WithValue(t.Context(), privateKey{}, "outer")
+	ctx = context.WithValue(ctx, supplierChainKey{}, []string{"A"})
+	handlerDone := make(chan struct{})
+	transport := localSupplierTransport{account: "B", handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(handlerDone)
+		if r.Context().Value(privateKey{}) != nil || !slices.Equal(supplierChain(r.Context()), []string{"A", "B"}) {
+			t.Error("unexpected internal context")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "first")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://gateway.example/v1/models", nil)
+	resp, err := supplierHTTP(transport).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 5)
+	if _, err := io.ReadFull(resp.Body, buf); err != nil || string(buf) != "first" {
+		t.Fatalf("first frame %q: %v", buf, err)
+	}
+	if err := resp.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-handlerDone:
+	default:
+		t.Fatal("inner request survived closure")
+	}
+	if !slices.Equal(supplierChain(ctx), []string{"A"}) {
+		t.Fatal("parent chain changed")
+	}
+}
+
+func TestLocalSupplierAbortIsIncomplete(t *testing.T) {
+	req, _ := http.NewRequestWithContext(t.Context(), "GET", "https://gateway.example/v1/models", nil)
+	client := supplierHTTP(localSupplierTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "partial")
+		panic(http.ErrAbortHandler)
+	})})
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if string(body) != "partial" || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("body %q: %v", body, err)
 	}
 }

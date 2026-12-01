@@ -299,7 +299,7 @@ func (s *Store) SubscriptionProviderScopes(ctx context.Context, userID string) (
 		}
 		err := s.withTx(ctx, &sql.TxOptions{ReadOnly: true}, func(tx *sql.Tx) error {
 			if scope.Seller {
-				uses, err := planUsesThirdPartyTx(ctx, tx, scope.PlanID)
+				uses, _, err := planSupplierTypesTx(ctx, tx, scope.PlanID, nil)
 				if err != nil {
 					return err
 				}

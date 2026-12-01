@@ -394,17 +394,18 @@ func (s *Store) MarketPlans(ctx context.Context, viewerUserID string) ([]MarketP
 	return plans, nil
 }
 
-// planUsesThirdPartyTx reports whether a member-run API supplier can serve the
-// seller plan's subscriptions now.
-func planUsesThirdPartyTx(ctx context.Context, tx *sql.Tx, planID string) (bool, error) {
-	var uses bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM billing_plans p
+// Inspect the seller's current scope in one snapshot for consent and sale fees.
+// Missing supplier metadata and an empty pool cannot qualify for a waiver.
+func planSupplierTypesTx(ctx context.Context, tx *sql.Tx, planID string, localBases []string) (thirdParty, localOnly bool, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(bool_or(a.credential_kind = 'supplier' AND NOT a.admin_suspended), false),
+		COALESCE(bool_and(a.credential_kind = 'supplier' AND COALESCE(m.base_url = ANY($2::text[]), false)), false)
+		FROM billing_plans p
 		LEFT JOIN billing_plan_provider_scopes sc ON sc.plan_id = p.id
-		JOIN upstream_accounts a ON a.owner_user_id = p.seller_user_id AND a.credential_kind = 'supplier'
-			AND NOT a.admin_suspended AND a.credential_removed_at IS NULL
+		JOIN upstream_accounts a ON a.owner_user_id = p.seller_user_id AND a.credential_removed_at IS NULL
+		LEFT JOIN model_suppliers m ON m.account_id = a.id
 		WHERE p.id = $1 AND (COALESCE(sc.mode, 'all') = 'all' OR EXISTS (SELECT 1 FROM billing_plan_provider_accounts pa
-			WHERE pa.plan_id = p.id AND pa.account_id = a.id)))`, planID).Scan(&uses)
-	return uses, mapDBError("check plan third-party suppliers", err)
+			WHERE pa.plan_id = p.id AND pa.account_id = a.id))`, planID, localBases).Scan(&thirdParty, &localOnly)
+	return thirdParty, localOnly, mapDBError("check plan supplier types", err)
 }
 
 type SellerPlanParams struct {
@@ -675,11 +676,14 @@ type MarketplaceSales struct {
 // transaction, which already holds both billing account locks: the seller's
 // net becomes a cash lot of its own (plan_sale_income), and the sale is
 // recorded once per operation.
-func recordPlanSaleTx(ctx context.Context, tx *sql.Tx, params BillingWriteParams, plan BillingPlan, seller, buyer, subscriptionID, kind string, count int, gross string, buyerEntry int64) (MarketplaceSale, error) {
+func recordPlanSaleTx(ctx context.Context, tx *sql.Tx, params BillingWriteParams, plan BillingPlan, seller, buyer, subscriptionID, kind string, count int, gross string, buyerEntry int64, localOnly bool) (MarketplaceSale, error) {
 	var sale MarketplaceSale
 	var rate string
 	if err := tx.QueryRowContext(ctx, `SELECT trim_scale(commission_rate)::text FROM marketplace_settings WHERE singleton FOR SHARE`).Scan(&rate); err != nil {
 		return sale, mapDBError("read commission rate", err)
+	}
+	if localOnly {
+		rate = "0"
 	}
 	commission, net, err := commissionAmounts(gross, rate)
 	if err != nil {

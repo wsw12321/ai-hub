@@ -219,6 +219,16 @@ func (s *Server) decodeBillingPlanTransaction(w http.ResponseWriter, r *http.Req
 	return input, true
 }
 
+func (s *Server) localSupplierSaleBases() []string {
+	var bases []string
+	for _, version := range []string{"v1", "v1beta"} {
+		if base := s.localSupplierBase(version); base != "" {
+			bases = append(bases, base)
+		}
+	}
+	return bases
+}
+
 func (s *Server) purchaseBillingPlan(w http.ResponseWriter, r *http.Request) {
 	input, ok := s.decodeBillingPlanTransaction(w, r, true)
 	if !ok {
@@ -228,6 +238,7 @@ func (s *Server) purchaseBillingPlan(w http.ResponseWriter, r *http.Request) {
 		BillingWriteParams: s.billingWriteParams(r, input.OperationID, "用户购买套餐并新增订阅"),
 		UserID:             userFrom(r.Context()).ID, PlanID: input.PlanID, PlanVersion: *input.PlanVersion,
 		PeriodCount: *input.PeriodCount, AcknowledgeThirdParty: input.AcknowledgeThirdParty,
+		LocalSupplierBases: s.localSupplierSaleBases(),
 	})
 	if err != nil {
 		s.marketplacePlanError(w, r, "purchase billing plan", err)
@@ -251,6 +262,7 @@ func (s *Server) renewBillingSubscription(w http.ResponseWriter, r *http.Request
 		UserID:             userFrom(r.Context()).ID, SubscriptionID: subscriptionID, PlanVersion: *input.PlanVersion,
 		SubscriptionConfigVersion: *input.SubscriptionConfigVersion, PeriodCount: *input.PeriodCount,
 		AcknowledgeThirdParty: input.AcknowledgeThirdParty,
+		LocalSupplierBases:    s.localSupplierSaleBases(),
 	})
 	if err != nil {
 		s.marketplacePlanError(w, r, "renew billing subscription", err)
