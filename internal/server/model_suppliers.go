@@ -21,6 +21,8 @@ import (
 	"github.com/wsw/codex-gateway/internal/store"
 )
 
+const supplierResponseHeaderTimeout = 90 * time.Second
+
 type supplierInput struct {
 	URL          string   `json:"url"`
 	APIKey       string   `json:"api_key"`
@@ -76,13 +78,13 @@ func (s *Server) supplierTransport(account, host string, route egress.Resolution
 			return &proxyURL, nil
 		},
 		DialContext:         (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
-		TLSHandshakeTimeout: 12 * time.Second, ResponseHeaderTimeout: 90 * time.Second,
+		TLSHandshakeTimeout: 12 * time.Second, ResponseHeaderTimeout: supplierResponseHeaderTimeout,
 		DisableKeepAlives: true, MaxResponseHeaderBytes: 64 << 10,
 	}
 	return transport, nil
 }
 
-func supplierHTTP(transport *http.Transport) *http.Client {
+func supplierHTTP(transport http.RoundTripper) *http.Client {
 	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
@@ -225,15 +227,16 @@ func (s *Server) saveModelSupplier(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	value.BaseURL = base.String()
+	client, local := s.localSupplierClient(value.ID, base, supplierVersion(provider))
 	nodeID := ""
 	route := egress.Resolution{Mode: "global"}
-	if id != "" {
+	if id != "" && !local {
 		route, err = s.resolveAccountEgress(ctx, provider, id, "")
 	} else if input.EgressNodeID != nil && *input.EgressNodeID != "" {
 		nodeID = *input.EgressNodeID
 		var registration store.EgressRegistration
 		registration, err = s.createEgressRegistration(r.WithContext(ctx), provider, input.EgressNodeID)
-		if err == nil {
+		if err == nil && !local {
 			route, err = s.egressRegistrationResolution(ctx, registration.ID)
 		}
 	}
@@ -241,14 +244,22 @@ func (s *Server) saveModelSupplier(w http.ResponseWriter, r *http.Request) {
 		egressError(w, r, err)
 		return
 	}
-	transport, err := s.supplierTransport(value.ID, base.Hostname(), route)
-	if err != nil {
-		egressError(w, r, err)
-		return
+	listingProvider := provider
+	if local {
+		// The gateway lists all three protocols through its authenticated v1 catalog.
+		base.Path = "/v1"
+		listingProvider = store.UpstreamProviderCodex
+	} else {
+		transport, err := s.supplierTransport(value.ID, base.Hostname(), route)
+		if err != nil {
+			egressError(w, r, err)
+			return
+		}
+		client = supplierHTTP(transport)
 	}
-	defer transport.CloseIdleConnections()
+	defer client.CloseIdleConnections()
 	allowed := s.supplierModels(provider)
-	models, manual, err := discoverSupplierModels(ctx, supplierHTTP(transport), base, provider, input.APIKey, allowed)
+	models, manual, err := discoverSupplierModels(ctx, client, base, listingProvider, input.APIKey, allowed)
 	if err != nil {
 		httpx.WriteError(w, r, 502, "upstream_error", "supplier_verification_failed", "无法验证供应商模型列表，请检查 API Key、地址和出口")
 		return

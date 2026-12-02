@@ -62,6 +62,7 @@ type PurchaseBillingPlanParams struct {
 	// AcknowledgeThirdParty is the buyer's consent that a member-run API
 	// supplier may serve a seller plan and see those requests.
 	AcknowledgeThirdParty bool
+	LocalSupplierBases    []string // canonical bases from deployment configuration
 }
 
 type RenewBillingSubscriptionParams struct {
@@ -71,6 +72,7 @@ type RenewBillingSubscriptionParams struct {
 	PlanVersion, SubscriptionConfigVersion int64
 	PeriodCount                            int
 	AcknowledgeThirdParty                  bool
+	LocalSupplierBases                     []string
 }
 
 type BillingPlanTransaction struct {
@@ -526,20 +528,20 @@ func (s *Store) PurchaseBillingPlan(ctx context.Context, params PurchaseBillingP
 	if params.PlanID == "" {
 		return BillingPlanTransaction{}, fmt.Errorf("%w: plan is required", ErrInvalid)
 	}
-	return s.transactBillingPlan(ctx, params.BillingWriteParams, params.UserID, params.PlanID, "", params.PlanVersion, 0, params.PeriodCount, false, params.AcknowledgeThirdParty)
+	return s.transactBillingPlan(ctx, params.BillingWriteParams, params.UserID, params.PlanID, "", params.PlanVersion, 0, params.PeriodCount, false, params.AcknowledgeThirdParty, params.LocalSupplierBases)
 }
 
 func (s *Store) RenewBillingSubscription(ctx context.Context, params RenewBillingSubscriptionParams) (BillingPlanTransaction, error) {
 	if params.SubscriptionID == "" {
 		return BillingPlanTransaction{}, fmt.Errorf("%w: subscription ID is required", ErrInvalid)
 	}
-	return s.transactBillingPlan(ctx, params.BillingWriteParams, params.UserID, "", params.SubscriptionID, params.PlanVersion, params.SubscriptionConfigVersion, params.PeriodCount, true, params.AcknowledgeThirdParty)
+	return s.transactBillingPlan(ctx, params.BillingWriteParams, params.UserID, "", params.SubscriptionID, params.PlanVersion, params.SubscriptionConfigVersion, params.PeriodCount, true, params.AcknowledgeThirdParty, params.LocalSupplierBases)
 }
 
 // transactBillingPlan buys or renews a plan. A seller plan also pays its
 // seller (see recordPlanSaleTx): both billing accounts are locked in UUID
 // order before anything else, and the plan must be on sale.
-func (s *Store) transactBillingPlan(ctx context.Context, params BillingWriteParams, userID, planID, subscriptionID string, planVersion, configVersion int64, count int, renew, acknowledgeThirdParty bool) (BillingPlanTransaction, error) {
+func (s *Store) transactBillingPlan(ctx context.Context, params BillingWriteParams, userID, planID, subscriptionID string, planVersion, configVersion int64, count int, renew, acknowledgeThirdParty bool, localBases []string) (BillingPlanTransaction, error) {
 	var result BillingPlanTransaction
 	if err := validateBillingWrite(params); err != nil {
 		return result, err
@@ -613,6 +615,7 @@ func (s *Store) transactBillingPlan(ctx context.Context, params BillingWritePara
 		if count < plan.MinPeriodCount {
 			return fmt.Errorf("%w: quantity is below the plan minimum", ErrInvalid)
 		}
+		localOnly := false
 		if market {
 			state, err := readPlanSaleStateTx(ctx, tx, plan.ID)
 			if err != nil {
@@ -628,7 +631,8 @@ func (s *Store) transactBillingPlan(ctx context.Context, params BillingWritePara
 				case !state.marketplace || state.status != PlanReviewApproved || state.suspended || !state.sellerOK:
 					return ErrPlanNotOnSale
 				}
-				thirdParty, err := planUsesThirdPartyTx(ctx, tx, plan.ID)
+				var thirdParty bool
+				thirdParty, localOnly, err = planSupplierTypesTx(ctx, tx, plan.ID, localBases)
 				if err != nil {
 					return err
 				}
@@ -704,7 +708,7 @@ func (s *Store) transactBillingPlan(ctx context.Context, params BillingWritePara
 			if renew {
 				kind = "renewal"
 			}
-			if _, err := recordPlanSaleTx(ctx, tx, params, plan, seller, userID, subscription.ID, kind, count, total, entry.ID); err != nil {
+			if _, err := recordPlanSaleTx(ctx, tx, params, plan, seller, userID, subscription.ID, kind, count, total, entry.ID, localOnly); err != nil {
 				return err
 			}
 			// The consent given here lets the seller's API key suppliers serve

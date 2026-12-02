@@ -34,6 +34,12 @@ func ForwardSupplier(ctx context.Context, w http.ResponseWriter, outgoing *http.
 	var connected atomic.Bool
 	outgoing = outgoing.WithContext(httptrace.WithClientTrace(outgoing.Context(), &httptrace.ClientTrace{
 		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+		// In-process suppliers deliver the request without acquiring a connection.
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				connected.Store(true)
+			}
+		},
 	}))
 	response, err := client.Do(outgoing)
 	if err != nil {

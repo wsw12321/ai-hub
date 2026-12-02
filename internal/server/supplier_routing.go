@@ -372,7 +372,9 @@ func (s *Server) forwardMixed(w http.ResponseWriter, r *http.Request, prepared p
 			candidates = append(candidates, id)
 		}
 	}
-	if len(candidates) > store.MaxUpstreamAllocationCandidates {
+	chain := supplierChain(ctx)
+	candidates = slices.DeleteFunc(candidates, func(id string) bool { return slices.Contains(chain, id) })
+	if len(candidates) == 0 || len(candidates) > store.MaxUpstreamAllocationCandidates {
 		return gatewayproxy.Result{}, mixedUnavailable(), true
 	}
 	// Eligibility is judged per funding layer, exactly as for CPA's own
@@ -519,15 +521,19 @@ func (s *Server) dispatchSupplier(w http.ResponseWriter, incoming *http.Request,
 	if err != nil {
 		return gatewayproxy.Result{}, failure
 	}
-	route, err := s.resolveAccountEgress(ctx, value.Provider, value.ID, "")
-	if err != nil {
-		return gatewayproxy.Result{}, failure
+	client, local := s.localSupplierClient(value.ID, base, supplierVersion(value.Provider))
+	if !local {
+		route, err := s.resolveAccountEgress(ctx, value.Provider, value.ID, "")
+		if err != nil {
+			return gatewayproxy.Result{}, failure
+		}
+		transport, err := s.supplierTransport(value.ID, base.Hostname(), route)
+		if err != nil {
+			return gatewayproxy.Result{}, failure
+		}
+		client = supplierHTTP(transport)
 	}
-	transport, err := s.supplierTransport(value.ID, base.Hostname(), route)
-	if err != nil {
-		return gatewayproxy.Result{}, failure
-	}
-	defer transport.CloseIdleConnections()
+	defer client.CloseIdleConnections()
 	base.Path += strings.TrimPrefix(prepared.upstreamPath, "/"+supplierVersion(value.Provider))
 	if prepared.anthropic {
 		base.RawQuery = incoming.URL.RawQuery
@@ -551,5 +557,5 @@ func (s *Server) dispatchSupplier(w http.ResponseWriter, incoming *http.Request,
 	supplierHeaders(request.Header, value.Provider, key)
 	s.rememberActiveAttribution(httpx.RequestID(ctx), value.ID)
 	s.rememberActiveConversation(httpx.RequestID(ctx), conversation)
-	return gatewayproxy.ForwardSupplier(ctx, w, request, supplierHTTP(transport), value.Provider, prepared.upstreamPath, prepared.model, value.ID, conversation)
+	return gatewayproxy.ForwardSupplier(ctx, w, request, client, value.Provider, prepared.upstreamPath, prepared.model, value.ID, conversation)
 }
