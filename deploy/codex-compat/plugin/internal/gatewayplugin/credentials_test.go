@@ -58,6 +58,10 @@ func (c *fakeCPAManagement) call(_ context.Context, method, path string, query u
 	}
 	c.calls = append(c.calls, entry)
 	switch method + " " + path {
+	case "GET /v0/management/auth-files":
+		entries, err := c.host.AuthList()
+		data, _ := json.Marshal(map[string]any{"files": entries})
+		return http.StatusOK, data, err
 	case "POST /v8/management/oauth/auth-url":
 		return 200, []byte(`{"status":"ok","url":` + jsonString(c.authURL) + `,"state":"` + testLoginState + `"}`), nil
 	case "DELETE /v8/management/oauth/session":

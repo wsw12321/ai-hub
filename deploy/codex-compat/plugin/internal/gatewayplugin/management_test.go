@@ -112,6 +112,7 @@ func TestManagementCapabilities(t *testing.T) {
 
 func TestManagementListsAccountsInTheGatewayContract(t *testing.T) {
 	f := newFixture(t, 2)
+	newFakeCPAManagement(f)
 	f.host.addCodex("a-old", "acct-a", f.clock.Add(-time.Hour))
 	if err := f.plugin.control.SetEnabled(f.ids["b"], false); err != nil {
 		t.Fatal(err)
@@ -161,6 +162,7 @@ func TestManagementListsAccountsInTheGatewayContract(t *testing.T) {
 
 func TestManagementSetAccountStatus(t *testing.T) {
 	f := newFixture(t, 1)
+	newFakeCPAManagement(f)
 	id := url.Values{"id": {f.ids["a"]}}
 	// A conversation is idle on the account when the Owner disables it.
 	if _, err := f.run(pickOptions{session: "codex:s1"}, pluginapi.RequestCompletionSucceeded); err != nil {

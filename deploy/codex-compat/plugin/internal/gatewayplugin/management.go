@@ -280,10 +280,55 @@ func (p *Plugin) statuses(account Account) (host, manual, quota, final string) {
 	return host, manual, quota, final
 }
 
+// refreshAccountStatuses uses CPA's management view, which reconciles expired
+// cooldowns and persistent authentication failures. The host callback retains
+// historical errors. Update only these response copies, not the inventory or
+// routing state, and leave cooldown calculation to CPA.
+func (p *Plugin) refreshAccountStatuses(accounts []Account) error {
+	if len(accounts) == 0 {
+		return nil
+	}
+	var query url.Values
+	if len(accounts) == 1 {
+		query = url.Values{"auth_index": {accounts[0].AuthIndex}}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), p.cfg.CallbackTimeout)
+	defer cancel()
+	status, data, err := p.cpaManagement(ctx, http.MethodGet, "/v0/management/auth-files", query, nil)
+	if err != nil || status != http.StatusOK {
+		return ErrUnavailable
+	}
+	var listing struct {
+		Files []AuthEntry `json:"files"`
+	}
+	if json.Unmarshal(data, &listing) != nil {
+		return ErrUnavailable
+	}
+	byIndex := make(map[string]AuthEntry, len(listing.Files))
+	for _, entry := range listing.Files {
+		if _, duplicate := byIndex[entry.AuthIndex]; duplicate {
+			return ErrUnavailable
+		}
+		byIndex[entry.AuthIndex] = entry
+	}
+	for i := range accounts {
+		account := &accounts[i]
+		entry, found := byIndex[account.AuthIndex]
+		if !found || entry.ID != account.AuthID || entry.Provider != account.Provider || strings.TrimSpace(entry.Status) == "" {
+			return ErrUnavailable
+		}
+		account.Status, account.Disabled, account.Unavailable = entry.Status, entry.Disabled, entry.Unavailable
+	}
+	return nil
+}
+
 func (p *Plugin) listAccounts(provider string) []byte {
 	accounts, err := p.inventory.Accounts(provider)
 	if err != nil {
 		return managementError(http.StatusServiceUnavailable, "account_registry_unavailable")
+	}
+	if err = p.refreshAccountStatuses(accounts); err != nil {
+		return managementError(http.StatusServiceUnavailable, "account_status_unavailable")
 	}
 	now := p.now().UTC()
 	views := make([]accountView, 0, len(accounts))
@@ -420,7 +465,11 @@ func (p *Plugin) setAccountStatus(provider string, query url.Values, body []byte
 	if refreshed, stillFound, errFind := p.inventory.Find(provider, id); errFind == nil && stillFound {
 		account = refreshed
 	}
-	host, manual, quota, final := p.statuses(account)
+	accounts := []Account{account}
+	if err = p.refreshAccountStatuses(accounts); err != nil {
+		return managementError(http.StatusServiceUnavailable, "account_status_unavailable")
+	}
+	host, manual, quota, final := p.statuses(accounts[0])
 	return managementJSON(http.StatusOK, map[string]string{
 		"id": id, "status": final, "cliproxy_status": host, "gateway_manual_status": manual, "gateway_quota_status": quota,
 	})
