@@ -52,6 +52,9 @@ ALPINE_SECURITY_FIXES = (
     ("musl-utils", "1.2.5-r13", "CVE-2026-107891"),
     ("libcrypto3", "3.5.9-r2", "CVE-2026-124709"),
     ("libssl3", "3.5.9-r2", "CVE-2026-124709"),
+    ("busybox", "1.37.0-r21", "CVE-2026-140044"),
+    ("busybox-binsh", "1.37.0-r21", "CVE-2026-140044"),
+    ("ssl_client", "1.37.0-r21", "CVE-2026-140044"),
 )
 
 
