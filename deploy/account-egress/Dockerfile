@@ -19,8 +19,9 @@ FROM ${RUNTIME_IMAGE}
 # musl 1.2.5-r12 (CVE-2026-107891, HIGH) and OpenSSL libcrypto3/libssl3 3.5.8-r0
 # (CVE-2026-124709, HIGH). Keep the reviewed base and require the fixed zlib
 # 1.3.2-r1, musl/musl-utils 1.2.5-r13 and libcrypto3/libssl3 3.5.9-r2 from the
-# 3.22 repository.
-RUN apk upgrade --no-cache zlib musl musl-utils libcrypto3 libssl3 \
+# 3.22 repository. BusyBox and its subpackages need 1.37.0-r21 for CVE-2026-140044.
+RUN apk upgrade --no-cache zlib musl musl-utils libcrypto3 libssl3 busybox busybox-binsh ssl_client \
+    && apk info --installed 'busybox>=1.37.0-r21' 'busybox-binsh>=1.37.0-r21' 'ssl_client>=1.37.0-r21' \
     && zlib_version="$(apk info -ev zlib)" \
     && test "$(apk version -t "${zlib_version#zlib-}" 1.3.2-r1)" != "<" \
     && musl_version="$(apk info -ev musl)" \
