@@ -31,17 +31,16 @@ type Plugin struct {
 	// is closed and observable, instead of leaving CPA to route on its own.
 	unavailable error
 
-	host         Host
-	alloc        Allocator
-	inventory    *Inventory
-	accountLists accountListReads
-	control      *ControlState
-	concurrency  *Concurrency
-	bindings     *Bindings
-	roots        *RootRegistry
-	requests     *requestTable
-	loopback     *http.Client
-	now          func() time.Time
+	host        Host
+	alloc       Allocator
+	inventory   *Inventory
+	control     *ControlState
+	concurrency *Concurrency
+	bindings    *Bindings
+	roots       *RootRegistry
+	requests    *requestTable
+	loopback    *http.Client
+	now         func() time.Time
 	// applyProxy writes a credential's egress; see loopbackApplyProxy.
 	applyProxy func(context.Context, Account, string) error
 	// observeCredential reads passive quota observations; see
