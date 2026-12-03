@@ -268,6 +268,26 @@ func memberLayerAccounts(groups []gatewayproxy.AllocationGroup) []string {
 	return ids
 }
 
+func (s *Server) officialCandidates(ctx context.Context, provider string) []string {
+	client := s.mixedClient(provider)
+	if client == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	accounts, err := client.ListUpstreamAccounts(ctx)
+	if err != nil {
+		return nil
+	}
+	var ids []string
+	for _, account := range accounts {
+		if account.Status == "available" && upstreamAccountSourceStatusKnown(account) {
+			ids = append(ids, account.ID)
+		}
+	}
+	return ids
+}
+
 func (s *Server) responseSupplierCatalog(ctx context.Context, user string, allowed map[string]struct{}) []string {
 	if !s.config.SuppliersEnabled {
 		return nil
@@ -347,15 +367,7 @@ func (s *Server) forwardMixed(w http.ResponseWriter, r *http.Request, prepared p
 	if len(candidates) == 0 {
 		return gatewayproxy.Result{}, nil, false
 	}
-	discovery := s.officialCandidates(ctx, provider)
-	if err := ctx.Err(); err != nil {
-		failure := &gatewayproxy.Failure{Type: "request_error", Code: "client_disconnected", Message: "客户端已断开连接", Cause: err}
-		if errors.Is(err, context.DeadlineExceeded) {
-			failure.Status, failure.Type, failure.Code, failure.Message = http.StatusGatewayTimeout, "upstream_error", "upstream_timeout", "连接上游超时"
-		}
-		return gatewayproxy.Result{}, failure, true
-	}
-	for _, id := range discovery.ids {
+	for _, id := range s.officialCandidates(ctx, provider) {
 		if !slices.Contains(candidates, id) {
 			candidates = append(candidates, id)
 		}
@@ -406,10 +418,6 @@ func (s *Server) forwardMixed(w http.ResponseWriter, r *http.Request, prepared p
 	bound := s.supplierRuntime.binding(bindKey, now)
 	var result gatewayproxy.Result
 	failure := mixedUnavailable()
-	fallbackStage, fallbackCode := "", ""
-	if discovery.outcome != "available" {
-		fallbackStage, fallbackCode = "discovery", discovery.code
-	}
 	for attempt := 0; attempt < 4 && len(limits) > 0 && ctx.Err() == nil; attempt++ {
 		var id string
 		s.supplierRuntime.mu.Lock()
@@ -468,11 +476,6 @@ func (s *Server) forwardMixed(w http.ResponseWriter, r *http.Request, prepared p
 			if !acquired {
 				continue
 			}
-			if fallbackStage != "" && s.logger != nil {
-				s.logger.Warn("mixed routing supplier fallback", "request_id", httpx.RequestID(ctx),
-					"query_id", discovery.queryID, "provider", provider, "stage", fallbackStage,
-					"code", fallbackCode, "account_id", id)
-			}
 			result, failure = func() (result gatewayproxy.Result, failure *gatewayproxy.Failure) {
 				defer func() {
 					s.supplierRuntime.release(id, root, conversation != "" && !prepared.countTokens && !result.CompletedAt.IsZero(), failure)
@@ -483,14 +486,6 @@ func (s *Server) forwardMixed(w http.ResponseWriter, r *http.Request, prepared p
 			pinned := options
 			pinned.Groups = mixedOfficialScope(groups, layerOf, id)
 			result, failure = official(w, incoming, pinned)
-			if failure != nil {
-				fallbackStage, fallbackCode = "official_dispatch", officialDispatchLogCode(failure.Code)
-				if s.logger != nil {
-					s.logger.Warn("mixed routing official dispatch failed", "request_id", httpx.RequestID(ctx),
-						"query_id", discovery.queryID, "provider", provider, "stage", fallbackStage,
-						"code", fallbackCode, "account_id", id, "status", failure.Status)
-				}
-			}
 		}
 		if failure == nil {
 			if !prepared.countTokens {

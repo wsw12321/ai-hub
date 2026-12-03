@@ -15,7 +15,6 @@ import (
 	"github.com/wsw/codex-gateway/internal/identity"
 	gatewayproxy "github.com/wsw/codex-gateway/internal/proxy"
 	"github.com/wsw/codex-gateway/internal/store"
-	"golang.org/x/sync/singleflight"
 )
 
 const sessionCookieName = "__Host-cg_session"
@@ -49,7 +48,6 @@ type Server struct {
 	quotaGuardOnce        sync.Once
 	upstreamAccountSyncMu sync.Mutex
 	supplierRuntime       supplierRuntime
-	officialDiscoveries   singleflight.Group
 	// activeAttributions contains short-lived account observations received
 	// from upstream response headers while a request is still streaming.  The
 	// durable usage row is updated only after completion; keeping this separate

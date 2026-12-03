@@ -97,7 +97,6 @@ var internalErrorCodes = map[int]map[string]string{
 		"unauthorized":                      "sidecar_auth_unavailable",
 		"internal_auth_unavailable":         "sidecar_auth_unavailable",
 		"account_registry_unavailable":      "sidecar_account_registry_unavailable",
-		"account_status_unavailable":        "sidecar_account_status_unavailable",
 		"account_status_persistence_failed": "upstream_account_status_persistence_failed",
 	},
 	http.StatusGatewayTimeout: {
