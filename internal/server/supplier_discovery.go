@@ -12,7 +12,7 @@ import (
 	gatewayproxy "github.com/wsw/codex-gateway/internal/proxy"
 )
 
-const officialDiscoveryTimeout = 5 * time.Second
+const officialDiscoveryTimeout = 2 * time.Second
 
 type officialDiscovery struct {
 	ids     []string

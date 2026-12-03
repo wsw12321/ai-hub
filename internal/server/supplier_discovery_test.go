@@ -143,7 +143,7 @@ func TestOfficialDiscoveryOutcomesAndFreshness(t *testing.T) {
 				if got.outcome != test.outcome || got.code != test.code || len(got.ids) != 0 || got.queryID == "" {
 					t.Fatalf("result=%+v", got)
 				}
-				if test.status == 0 && time.Since(start) != 5*time.Second {
+				if test.status == 0 && time.Since(start) != 2*time.Second {
 					t.Fatalf("deadline=%v", time.Since(start))
 				}
 				if got = s.officialCandidates(context.Background(), "codex"); got.outcome != "available" || calls != 2 {
