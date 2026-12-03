@@ -323,12 +323,9 @@ func (p *Plugin) refreshAccountStatuses(accounts []Account) error {
 }
 
 func (p *Plugin) listAccounts(provider string) []byte {
-	accounts, err := p.inventory.Accounts(provider)
-	if err != nil {
-		return managementError(http.StatusServiceUnavailable, "account_registry_unavailable")
-	}
-	if err = p.refreshAccountStatuses(accounts); err != nil {
-		return managementError(http.StatusServiceUnavailable, "account_status_unavailable")
+	accounts, code := p.readAccountList(provider)
+	if code != "" {
+		return managementError(http.StatusServiceUnavailable, code)
 	}
 	now := p.now().UTC()
 	views := make([]accountView, 0, len(accounts))
