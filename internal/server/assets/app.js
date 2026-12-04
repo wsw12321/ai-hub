@@ -122,6 +122,18 @@ let billingPlanOperation = null;
 // Stage 4: the plans on sale in the marketplace (null while it is off or
 // not loaded). Members buy from it; the Owner sees seller plans in it.
 let marketPlans = null;
+// Promotions come only from /admin/state and the plan list; neither adds a
+// request of its own. Each keeps the highest revision seen, so an older
+// response never undoes a newer one. Dismissing the banner lasts until its
+// content changes, in this page only.
+let officialDiscountView = null;
+let defaultChannelView = null;
+let promotionBannerDismissed = "";
+// The Owner's discount form remembers the setting it was filled from; a newer
+// revision refills it only while it holds no unsaved edit.
+let officialDiscountFormBase = null;
+let officialDiscountRetry = null;
+let officialDiscountOperation = null;
 let modelMultiplierModels = [];
 let modelMultiplierDrafts = new Map();
 let modelMultiplierSequence = 0;
@@ -1513,6 +1525,7 @@ function handleUnauthorized() {
   byId("billing-current-rate").textContent = "—";
   resetBillingUserSearch();
   resetBillingChannels();
+  resetPromotions();
   resetModelMultipliers();
   resetModelPrices();
   globalUserSearch?.reset();
@@ -3043,6 +3056,7 @@ function renderState(value) {
     globalRequestSequence++;
     resetBillingUserSearch();
     resetBillingChannels();
+    resetPromotions();
     resetModelMultipliers();
     resetModelPrices();
     resetMyProviders();
@@ -3055,6 +3069,7 @@ function renderState(value) {
   }
   all(".owner-only").forEach((node) => node.classList.toggle("hidden", !owner));
   all(".member-market").forEach((node) => node.classList.toggle("hidden", !marketplaceMember()));
+  adoptPromotions(value.promotions);
   renderMarketReviewBadge();
   if (!marketplaceMember()) stopProviderOAuth();
   if (!owner && byId("global-tab").getAttribute("aria-selected") === "true") showUsageTab("personal");
@@ -4052,6 +4067,8 @@ function billingTypeLabel(type) {
     subscription_purchase: "购买订阅",
     plan_purchase: "购买订阅",
     plan_renewal: "套餐续费",
+    plan_sale_income: "套餐销售收入",
+    official_discount: "官方折扣调整",
     plan_create: "创建套餐",
     plan_update: "更新套餐",
     subscription_disable: "订阅停用",
@@ -4185,6 +4202,16 @@ function renderBillingLedger(detail) {
             }
             description.append(details);
           }
+        }
+      }
+      if (type === "plan_purchase" || type === "plan_renewal") {
+        const line = billingLedgerDiscountLine(field(entry, "transaction_snapshot"), amount);
+        if (line) description.append(line);
+      } else if (type === "official_discount") {
+        const snapshot = field(entry, "transaction_snapshot");
+        const setting = validOfficialDiscount(snapshot?.official_discount) ? snapshot.official_discount : snapshot;
+        if (validOfficialDiscount(setting)) {
+          description.append(element("small", {text: `${officialDiscountStatusText(setting)} · 版本 ${setting.revision}`}));
         }
       }
 
@@ -5486,6 +5513,8 @@ async function mutateBillingChannel(channel, method, payload, form = null) {
     if (saved) billingChannels.push(saved);
     billingChannels.sort((left, right) => Number(right.is_default) - Number(left.is_default) || left.name.localeCompare(right.name, "zh-CN"));
     renderBillingChannels();
+    // The banner advertises the default channel's reduced rates.
+    if (saved?.is_default && adoptDefaultChannel(saved)) renderPromotionBanner();
     if (form) byId("billing-channel-dialog").close();
     billingChannelMessage(method === "DELETE" ? "渠道已删除。" : "渠道已保存，从下一次请求起生效。", "ok");
   } catch (error) {
@@ -6084,16 +6113,35 @@ function renderBillingPlans() {
     syncBillingPlanControls();
     return;
   }
+  const discount = activeOfficialDiscount();
   host.replaceChildren(...billingPlans.map((plan) => {
       const seller = plan.platform === false;
       const custom = Boolean(plan.amount_tiers?.length);
-      const card = element("article", {className: `billing-plan-card${seller ? " seller-plan" : ""}`, dataset: {planID: plan.id}},
+      // Each card quotes on its own: one unusable price shows its list price
+      // and never hides the rest of the catalog. A custom-amount plan has no
+      // list price; the buyer's amount is discounted at checkout.
+      let quote = null;
+      if (!custom) try { quote = billingPlanQuote(plan, discount); } catch (_) { quote = null; }
+      const ratio = custom ? (discount && billingPlanOfficial(plan) ? parseDiscountRatio(discount.ratio) : "") : quote?.discount?.ratio || "";
+      const discounted = Boolean(ratio);
+      const zhe = discounted ? discountZheText(ratio) : "";
+      const dataset = discounted ? {planID: plan.id, discount: ratio} : {planID: plan.id};
+      const card = element("article", {className: `billing-plan-card${seller ? " seller-plan" : ""}`, dataset},
       element("header", {}, element("h4", {text: plan.name}),
         seller ? element("span", {className: "status-badge", text: "成员套餐", dataset: {status: "pending"}}) : null,
+        discounted ? element("span", {className: "status-badge", text: `官方 ${zhe}`, dataset: {status: "discount"}}) : null,
         element("span", {className: "status-badge", text: plan.active ? "已上架" : "已下架", dataset: {status: plan.active ? "active" : "disabled"}})),
       seller ? element("p", {className: "seller-plan-seller", text: `卖家：${plan.seller_name || "成员"}`}) : null,
       plan.description ? element("p", {className: "seller-plan-description", text: plan.description}) : null,
-      element("strong", {className: "billing-plan-price", text: custom ? "自选每期金额" : `${formatUSD(plan.price_usd)} / 期`}),
+      custom ? element("strong", {className: "billing-plan-price", text: "自选每期金额"})
+        : discounted ? element("strong", {className: "billing-plan-price discounted"},
+          element("span", {className: "sr-only", text: "原价"}),
+          element("del", {className: "price-original", text: formatUSD(quote.list)}),
+          element("span", {className: "sr-only", text: "折后价"}),
+          element("span", {className: "price-current", text: formatUSD(quote.unit)}),
+          element("span", {className: "price-period", text: "/ 期"}))
+          : element("strong", {className: "billing-plan-price", text: `${formatUSD(plan.price_usd)} / 期`}),
+      discounted ? element("small", {className: "price-saving", text: custom ? `按所填金额的 ${zhe}扣款，额度按所填金额计算` : `每期立省 ${formatUSD(quote.saving)}`}) : null,
       element("p", {text: `每期 ${billingPeriodDays(plan)} 天 · ${billingPlanModelText(plan)}`}),
       !seller && plan.channel ? element("p", {className: "billing-plan-scope", text: billingChannelText(plan.channel)}) : null,
       custom ? element("p", {text: billingAmountTierText(plan)}) : null,
@@ -6138,6 +6186,8 @@ async function loadBillingPlans() {
     const result = await api(`/admin/billing/plans${state.user.role === "owner" ? "?include_inactive=true" : ""}`, undefined, current);
     if (!current()) return;
     if (!Array.isArray(result?.plans)) throw new Error("套餐目录格式无效，请刷新后重试。");
+    // The cards below are redrawn anyway; the banner and Owner form follow.
+    if (adoptOfficialDiscount(result.official_discount)) renderPromotions();
     marketPlans = null;
     if (state.marketplace?.enabled === true) {
       try {
@@ -6434,10 +6484,14 @@ function billingPurchaseQuote(draft, form) {
     if (units === 0n || units >= 10n ** 30n) throw new Error("每期额度超出支持范围，请调整金额。");
     allowance = decimalString(units);
   }
-  const totalUnits = amount * BigInt(count) * BigInt(quantity);
-  if (totalUnits >= 10n ** 30n) throw new Error("购买总价超出支持范围，请调整金额或数量。");
+  // The quota follows the list amount; the official discount only lowers
+  // what each copy pays per period (draft.discount is frozen at open).
+  const quote = billingPlanQuote(plan, draft.discount, price);
+  const listUnits = amount * BigInt(count) * BigInt(quantity);
+  const totalUnits = decimalUnits(quote.unit) * BigInt(count) * BigInt(quantity);
+  if (listUnits >= 10n ** 30n) throw new Error("购买总价超出支持范围，请调整金额或数量。");
   const total = decimalString(totalUnits);
-  return {count, quantity, price, multiplier, allowance, total};
+  return {count, quantity, price, multiplier, allowance, total, unit: quote.unit, listTotal: decimalString(listUnits), discount: quote.discount};
 }
 
 function billingRenewalExpiry(subscription, plan, count) {
@@ -6446,6 +6500,382 @@ function billingRenewalExpiry(subscription, plan, count) {
   const next = new Date(expiry + days * count * 86400000);
   if (!days || !Number.isFinite(expiry) || Number.isNaN(next.getTime()) || next.getUTCFullYear() > 9999) throw new Error("续费到期时间超出支持范围。");
   return next.toISOString();
+}
+
+/*
+ * Official discount: one site-wide ratio for buying and renewing official
+ * plans. It is active while enabled and below 1; the effective ratio is then
+ * the ratio, otherwise "1". Member (seller) plans always sell at list price.
+ * Prices are exact decimal strings: the discounted unit price is
+ * round(price × ratio) to 12 decimals, half away from zero, matching
+ * billing.DiscountedPrice on the server, and a total is that unit price times
+ * the period count.
+ */
+const officialDiscountPath = "/admin/billing/official-discount";
+const decimalOne = 10n ** BigInt(decimalScale);
+const discountRatioScale = 6;
+
+// Returns the canonical ratio ("0.80" is "0.8", "1.000000" is "1") or throws.
+function parseDiscountRatio(value) {
+  const raw = typeof value === "string" ? value : "";
+  if (!/^(?:0(?:\.\d{1,6})?|1(?:\.0{1,6})?)$/.test(raw) || !/[1-9]/.test(raw)) {
+    throw new Error("折扣比须大于 0 且不超过 1，最多 6 位小数。");
+  }
+  return raw.includes(".") ? raw.replace(/0+$/, "").replace(/\.$/, "") : raw;
+}
+
+function decimalBelowOne(value) {
+  const units = decimalUnits(value);
+  return units != null && units > 0n && units < decimalOne;
+}
+
+// "0.85" reads as "8.5 折": the ratio with its decimal point moved one place.
+function discountZheText(ratio) {
+  const match = String(ratio ?? "").match(/^(\d+)(?:\.(\d+))?$/);
+  if (!match) throw new Error("折扣比无效。");
+  const fraction = match[2] || "";
+  const whole = (match[1] + (fraction[0] || "0")).replace(/^0+(?=\d)/, "");
+  const rest = fraction.slice(1).replace(/0+$/, "");
+  return `${whole}${rest ? `.${rest}` : ""} 折`;
+}
+
+function billingDiscountedPrice(price, ratio) {
+  const match = String(price ?? "").match(/^(\d+)(?:\.(\d{1,12}))?$/);
+  if (!match) throw new Error("套餐价格无效。");
+  const [whole, fraction = ""] = parseDiscountRatio(ratio).split(".");
+  const product = BigInt(match[1] + (match[2] || "").padEnd(decimalScale, "0")) * BigInt(whole + fraction.padEnd(discountRatioScale, "0"));
+  const divisor = 10n ** BigInt(discountRatioScale);
+  const unit = (product + divisor / 2n) / divisor;
+  if (unit <= 0n) throw new Error("折后单价不足 US$0.000000000001，无法按此折扣购买。");
+  return decimalString(unit);
+}
+
+function billingPlanOfficial(plan) {
+  return plan?.platform !== false && Boolean(plan?.channel_id || plan?.channel?.id);
+}
+
+function validOfficialDiscount(value) {
+  if (!value || typeof value !== "object" || typeof value.enabled !== "boolean" ||
+    !Number.isSafeInteger(value.revision) || value.revision < 1) return false;
+  try { parseDiscountRatio(value.ratio); return true; } catch (_) { return false; }
+}
+
+function activeOfficialDiscount() {
+  const view = officialDiscountView;
+  return view?.enabled === true && decimalBelowOne(view.ratio) ? view : null;
+}
+
+function officialDiscountStatusText(view) {
+  if (!view.enabled) return "未开启";
+  const ratio = parseDiscountRatio(view.ratio);
+  return decimalBelowOne(ratio) ? `已开启 · 官方 ${discountZheText(ratio)}` : "已开启 · 折扣比 1，按原价";
+}
+
+// What a buyer pays per period and copy: {list, unit, saving, discount}. Only
+// an official plan under a ratio below 1 is discounted; anything else lists as
+// is. price is the list price: the plan's, or the amount the buyer entered for
+// a custom-amount plan.
+function billingPlanQuote(plan, discount, price = plan?.price_usd) {
+  const list = String(price ?? "");
+  if (!discount || !billingPlanOfficial(plan) || !decimalBelowOne(discount.ratio)) return {list, unit: list, saving: "0", discount: null};
+  const unit = billingDiscountedPrice(list, discount.ratio);
+  return {list, unit, saving: decimalString(decimalUnits(list) - decimalUnits(unit)),
+    discount: {ratio: parseDiscountRatio(discount.ratio), revision: discount.revision}};
+}
+
+// Accepts only a well-formed setting at least as new as the one shown.
+// Returns whether anything visible changed.
+function adoptOfficialDiscount(value) {
+  if (!validOfficialDiscount(value) || (officialDiscountView && value.revision < officialDiscountView.revision)) return false;
+  const next = {enabled: value.enabled, ratio: parseDiscountRatio(value.ratio), revision: value.revision,
+    updated_at: typeof value.updated_at === "string" ? value.updated_at : null};
+  const changed = !officialDiscountView || ["enabled", "ratio", "revision"].some((key) => officialDiscountView[key] !== next[key]);
+  officialDiscountView = next;
+  return changed;
+}
+
+function adoptDefaultChannel(value) {
+  if (!value || typeof value !== "object" || !value.families || typeof value.families !== "object" || !Number.isSafeInteger(value.revision)) return false;
+  if (defaultChannelView && defaultChannelView.id === value.id && value.revision < defaultChannelView.revision) return false;
+  const next = {id: value.id, name: value.name, revision: value.revision, families: value.families};
+  const changed = JSON.stringify(next) !== JSON.stringify(defaultChannelView);
+  defaultChannelView = next;
+  return changed;
+}
+
+// Applies the promotions /admin/state carried; a missing key keeps the last
+// known value, since the server omits a key it failed to read.
+function adoptPromotions(promotions) {
+  if (!promotions || typeof promotions !== "object") return;
+  const discountChanged = adoptOfficialDiscount(promotions.official_discount);
+  adoptDefaultChannel(promotions.default_channel);
+  renderPromotions(discountChanged);
+}
+
+function renderPromotions(cardsChanged = false) {
+  renderPromotionBanner();
+  renderOfficialDiscountPanel();
+  if (cardsChanged && billingPlans.length) renderBillingPlans();
+}
+
+function resetPromotions() {
+  officialDiscountView = null;
+  defaultChannelView = null;
+  promotionBannerDismissed = "";
+  officialDiscountFormBase = null;
+  officialDiscountRetry = null;
+  officialDiscountOperation = null;
+  const banner = byId("promotion-banner");
+  banner?.replaceChildren?.();
+  banner?.classList?.toggle?.("hidden", true);
+  byId("official-discount-form")?.reset?.();
+  const message = byId("official-discount-message");
+  if (message) message.textContent = "";
+  message?.classList?.toggle?.("hidden", true);
+  const preview = byId("official-discount-preview");
+  if (preview) preview.textContent = "";
+  const status = byId("official-discount-status");
+  if (status) status.textContent = "未加载";
+}
+
+function defaultChannelReductions() {
+  if (!defaultChannelView) return [];
+  return billingChannelFamilyRows(defaultChannelView).filter((family) => family.enabled === true && decimalBelowOne(family.multiplier));
+}
+
+function promotionBannerSignature() {
+  const discount = activeOfficialDiscount();
+  const reduced = defaultChannelReductions();
+  if (!discount && !reduced.length) return "";
+  return JSON.stringify([discount ? [discount.enabled, discount.ratio, discount.revision] : null,
+    reduced.length ? [defaultChannelView.id, defaultChannelView.revision] : null]);
+}
+
+// Rebuilt from the views on every call; hidden while nothing is on offer or
+// after the viewer dismissed this exact content.
+function renderPromotionBanner() {
+  const host = byId("promotion-banner");
+  if (!host) return;
+  const signature = state && !loggingOut ? promotionBannerSignature() : "";
+  const visible = Boolean(signature) && signature !== promotionBannerDismissed;
+  host.classList?.toggle?.("hidden", !visible);
+  if (!visible) {
+    host.replaceChildren?.();
+    return;
+  }
+  const items = [];
+  const discount = activeOfficialDiscount();
+  if (discount) {
+    const zhe = discountZheText(discount.ratio);
+    items.push(element("p", {className: "promotion-item", dataset: {promotion: "official-discount"}},
+      element("span", {className: "status-badge", text: `官方 ${zhe}`, dataset: {status: "discount"}}),
+      element("span", {className: "promotion-text", text: `购买或续费官方套餐享 ${zhe}，结算自动生效。`}),
+      element("a", {className: "promotion-link", text: "查看套餐 →", attributes: {href: "#plans"}})));
+  }
+  const reduced = defaultChannelReductions();
+  if (reduced.length) {
+    // Each family's rate wraps as one unit on a narrow screen.
+    const rates = reduced.flatMap((family, index) => {
+      const shown = displayModelMultiplier(family.multiplier);
+      const zhe = (shown.split(".")[1] || "").length <= 3 ? `（${discountZheText(shown)}）` : "";
+      return [index ? element("span", {text: "、"}) : null, element("span", {className: "promotion-rate", text: `${family.group} ${shown}×${zhe}`})];
+    });
+    items.push(element("p", {className: "promotion-item", dataset: {promotion: "default-channel"}},
+      element("span", {className: "status-badge", text: "渠道降价", dataset: {status: "discount"}}),
+      element("span", {className: "promotion-text"}, element("span", {text: "默认渠道降价："}), ...rates,
+        element("span", {text: "，绑定默认渠道的官方套餐额度消耗更少。"}))));
+  }
+  const close = element("button", {type: "button", className: "promotion-banner-close", text: "×", attributes: {"aria-label": "关闭优惠提示", title: "关闭优惠提示"}});
+  close.addEventListener("click", () => {
+    promotionBannerDismissed = signature;
+    renderPromotionBanner();
+    // The focused button is gone; keep keyboard focus in the page content.
+    byId("content")?.focus?.({preventScroll: true});
+  });
+  host.replaceChildren(element("div", {className: "promotion-banner-items"}, ...items), close);
+}
+
+function renderBillingPurchasePlan(draft) {
+  const host = byId("billing-purchase-plan");
+  const {plan} = draft;
+  if (plan.amount_tiers?.length) {
+    // The buyer enters the amount; the summary shows the discounted figures.
+    host.classList?.toggle?.("discounted", Boolean(draft.discount));
+    host.textContent = draft.discount ? `${plan.name}（官方 ${discountZheText(draft.discount.ratio)}）` : plan.name;
+    return;
+  }
+  let quote = null;
+  try { quote = billingPlanQuote(plan, draft.discount); } catch (_) { quote = null; }
+  host.classList?.toggle?.("discounted", Boolean(quote?.discount));
+  if (!quote?.discount) {
+    host.textContent = `${plan.name} · 每期 ${formatUSD(plan.price_usd)}`;
+    return;
+  }
+  host.replaceChildren(element("span", {text: `${plan.name} · 每期`}),
+    element("span", {className: "sr-only", text: "原价"}),
+    element("del", {className: "price-original", text: formatUSD(quote.list)}),
+    element("span", {className: "sr-only", text: "折后价"}),
+    element("strong", {className: "price-current", text: formatUSD(quote.unit)}),
+    element("span", {className: "price-discount-note", text: `（官方 ${discountZheText(quote.discount.ratio)}）`}));
+}
+
+function billingDiscountNote(discount) {
+  if (!discount || typeof discount.list_total_usd !== "string") return "";
+  try {
+    return `（原价 ${formatUSD(discount.list_total_usd)}，官方 ${discountZheText(parseDiscountRatio(discount.ratio))}）`;
+  } catch (_) { return ""; }
+}
+
+// A purchase or renewal ledger row shows the list total it was discounted from.
+function billingLedgerDiscountLine(snapshot, amount) {
+  const discount = snapshot?.discount;
+  if (!discount || typeof discount.list_total_usd !== "string") return null;
+  let zhe;
+  try { zhe = discountZheText(parseDiscountRatio(discount.ratio)); } catch (_) { return null; }
+  const list = decimalUnits(discount.list_total_usd), paid = decimalUnits(snapshot.total_usd ?? amount);
+  const saving = list == null || paid == null ? "" : ` · 节省 ${formatUSD(decimalString(list - paid))}`;
+  return element("small", {className: "billing-ledger-discount"},
+    element("span", {text: "原价 "}), element("del", {text: formatUSD(discount.list_total_usd)}),
+    element("span", {text: ` · 官方 ${zhe}${saving}`}));
+}
+
+function officialDiscountFormValues(form) {
+  return {enabled: form?.elements?.enabled?.checked === true, ratio: String(form?.elements?.ratio?.value ?? "").trim()};
+}
+
+// Unsaved means the inputs differ from the setting the form was filled from.
+function officialDiscountFormDirty(form) {
+  const base = officialDiscountFormBase;
+  if (!base) return false;
+  const values = officialDiscountFormValues(form);
+  if (values.enabled !== base.enabled) return true;
+  try { return parseDiscountRatio(values.ratio) !== base.ratio; } catch (_) { return true; }
+}
+
+function fillOfficialDiscountForm(form, view) {
+  form.elements.enabled.checked = view.enabled;
+  form.elements.ratio.value = view.ratio;
+  officialDiscountFormBase = {enabled: view.enabled, ratio: view.ratio, revision: view.revision};
+}
+
+function renderOfficialDiscountPanel() {
+  const form = byId("official-discount-form");
+  if (!form?.elements?.ratio || !form.elements.enabled || loggingOut || state?.user?.role !== "owner") return;
+  const view = officialDiscountView;
+  if (view && view.revision !== officialDiscountFormBase?.revision) {
+    // Refill only an untouched form; an edit in progress is never overwritten.
+    if (!officialDiscountFormDirty(form)) {
+      const warned = officialDiscountFormBase?.warned === true;
+      fillOfficialDiscountForm(form, view);
+      if (warned && !officialDiscountOperation) setLocalMessage(form);
+    } else if (!officialDiscountOperation) {
+      officialDiscountFormBase.warned = true;
+      setLocalMessage(form, `设置已在其他页面更新（当前${officialDiscountStatusText(view)}）。你的修改尚未保存，保存时会提示冲突并载入最新设置。`);
+    }
+  }
+  const status = byId("official-discount-status");
+  if (status) {
+    status.textContent = view ? officialDiscountStatusText(view) : "未加载";
+    status.dataset.status = activeOfficialDiscount() ? "discount" : view?.enabled ? "active" : "idle";
+  }
+  updateOfficialDiscountPreview();
+  syncOfficialDiscountControls();
+}
+
+function updateOfficialDiscountPreview() {
+  const form = byId("official-discount-form");
+  const preview = byId("official-discount-preview");
+  if (!form?.elements?.ratio || !preview) return;
+  const {enabled, ratio} = officialDiscountFormValues(form);
+  let text;
+  try {
+    const canonical = parseDiscountRatio(ratio);
+    if (!decimalBelowOne(canonical)) text = "折扣比 1 即原价，官方套餐不打折。";
+    else {
+      text = `${discountZheText(canonical)} · 例：US$10.00 → ${formatUSD(billingDiscountedPrice("10", canonical))}`;
+      if (!enabled) text += " · 未开启，官方套餐仍按原价";
+    }
+    preview.dataset.kind = "ok";
+  } catch (error) {
+    text = ratio ? friendlyError(error) : "请输入折扣比，例如 0.8 表示 8 折。";
+    preview.dataset.kind = "error";
+  }
+  preview.textContent = text;
+}
+
+function syncOfficialDiscountControls() {
+  const form = byId("official-discount-form");
+  if (!form?.elements?.ratio || !form.elements.enabled) return;
+  const owner = !loggingOut && state?.user?.role === "owner";
+  const busy = Boolean(officialDiscountOperation);
+  form.elements.enabled.disabled = busy || !owner;
+  form.elements.ratio.disabled = busy || !owner;
+  form.setAttribute?.("aria-busy", busy ? "true" : "false");
+  const button = byId("official-discount-save");
+  if (!button) return;
+  button.disabled = busy || !owner || !officialDiscountFormBase;
+  button.textContent = busy ? "保存中…" : "保存折扣";
+}
+
+async function submitOfficialDiscount() {
+  const form = byId("official-discount-form");
+  const identity = billingOwnerCurrent();
+  if (!form?.elements || !identity() || officialDiscountOperation) return;
+  const base = officialDiscountFormBase;
+  if (!base) throw new Error("折扣设置尚未加载，请刷新套餐后重试。");
+  const values = officialDiscountFormValues(form);
+  const payload = {enabled: values.enabled, ratio: parseDiscountRatio(values.ratio), revision: base.revision};
+  // An unchanged payload keeps its operation ID, so a retry after an unknown
+  // result can never apply the change twice.
+  const fingerprint = JSON.stringify(payload);
+  if (officialDiscountRetry?.fingerprint !== fingerprint) {
+    if (!crypto?.randomUUID) throw new Error("当前浏览器无法生成安全的操作 ID，请升级浏览器后重试。");
+    officialDiscountRetry = {fingerprint, body: JSON.stringify({...payload, operation_id: crypto.randomUUID()})};
+  }
+  const operation = officialDiscountRetry;
+  officialDiscountOperation = operation;
+  const current = () => identity() && officialDiscountOperation === operation;
+  setLocalMessage(form);
+  syncOfficialDiscountControls();
+  try {
+    const result = await sensitiveAction(() => api(officialDiscountPath, {method: "PUT", body: operation.body}, current), current);
+    if (!current()) return;
+    const saved = result?.official_discount;
+    if (!validOfficialDiscount(saved)) throw new Error("折扣设置返回不完整，请刷新套餐核对。");
+    officialDiscountRetry = null;
+    const changed = adoptOfficialDiscount(saved);
+    fillOfficialDiscountForm(form, officialDiscountView);
+    renderPromotions(changed);
+    const active = activeOfficialDiscount();
+    setLocalMessage(form, active ? `已保存：官方套餐 ${discountZheText(active.ratio)}，从下一笔交易起生效。`
+      : "已保存：官方折扣未生效，官方套餐按原价出售。", "ok");
+  } catch (error) {
+    if (!current()) return;
+    if (error.code === "official_discount_conflict") {
+      // Another page saved first: load the newest setting instead of the edit.
+      officialDiscountRetry = null;
+      if (officialDiscountView) fillOfficialDiscountForm(form, officialDiscountView);
+      updateOfficialDiscountPreview();
+      setLocalMessage(form, "折扣设置已在其他页面修改，表单已载入最新设置，请核对后重新保存。");
+      loadBillingPlans().catch(() => {});
+    } else setLocalMessage(form, friendlyError(error));
+  } finally {
+    if (current()) {
+      officialDiscountOperation = null;
+      syncOfficialDiscountControls();
+    }
+  }
+}
+
+function bindOfficialDiscountUI() {
+  const form = byId("official-discount-form");
+  if (!form) return;
+  form.addEventListener("input", updateOfficialDiscountPreview);
+  form.addEventListener("change", updateOfficialDiscountPreview);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try { await submitOfficialDiscount(); } catch (error) { setLocalMessage(form, friendlyError(error)); }
+  });
 }
 
 function openBillingPurchase(plan, kind = "purchase", subscription = null) {
@@ -6460,8 +6890,12 @@ function openBillingPurchase(plan, kind = "purchase", subscription = null) {
   // a renewal looks the plan up in the marketplace.
   const listed = kind === "purchase" ? plan : (marketPlans || []).find((item) => item.id === plan.id);
   const thirdParty = listed?.third_party_api === true;
+  // Like the configuration version, the discount is frozen when the dialog
+  // opens: a background refresh never silently changes a confirmed price.
+  const active = billingPlanOfficial(plan) ? activeOfficialDiscount() : null;
+  const discount = active ? {ratio: active.ratio, revision: active.revision} : null;
   billingPurchaseDraft = {kind, plan: {...plan}, subscription: subscription ? {...subscription} : null,
-    configVersion: version, userID: state.user.id, generation: identityGeneration, thirdParty};
+    configVersion: version, userID: state.user.id, generation: identityGeneration, thirdParty, discount};
   const form = byId("billing-purchase-form");
   form.reset();
   const custom = Boolean(plan.amount_tiers?.length);
@@ -6479,8 +6913,8 @@ function openBillingPurchase(plan, kind = "purchase", subscription = null) {
   if (form.elements.acknowledge_third_party) form.elements.acknowledge_third_party.checked = false;
   byId("billing-purchase-third-party")?.classList.toggle("hidden", !thirdParty);
   byId("billing-purchase-title").textContent = kind === "renewal" ? "续费当前套餐" : "购买订阅";
-  byId("billing-purchase-plan").textContent = custom ? plan.name : `${plan.name} · 每期 ${formatUSD(plan.price_usd)}`;
-  byId("billing-purchase-minimum").textContent = `每期 ${billingPeriodDays(plan)} 天，每份可选 ${plan.min_period_count}–99 期。`;
+  renderBillingPurchasePlan(billingPurchaseDraft);
+  byId("billing-purchase-minimum").textContent = `每期 ${billingPeriodDays(plan)} 天，每份可选 ${plan.min_period_count}–99 期。${discount ? "总价由服务端按折后单价计算。" : ""}`;
   setLocalMessage(form);
   updateBillingPurchaseSummary();
   syncBillingPlanControls();
@@ -6493,10 +6927,11 @@ function updateBillingPurchaseSummary() {
   const {plan, subscription, kind} = draft;
   const host = byId("billing-purchase-summary");
   try {
-    const {count, quantity, price, allowance, multiplier, total} = billingPurchaseQuote(draft, byId("billing-purchase-form"));
+    // Every figure comes from the draft's frozen quote, never the live view.
+    const {count, quantity, price, allowance, multiplier, total, unit, listTotal, discount} = billingPurchaseQuote(draft, byId("billing-purchase-form"));
     const copies = kind === "purchase" ? ` × ${quantity} 份` : "";
     const quota = plan.amount_tiers?.length ? `${formatUSD(price)} × ${multiplier} = ${formatUSD(allowance)}` : formatUSD(allowance);
-    const lines = [`本次金额：${formatUSD(price)} × ${count} 期${copies} = ${formatUSD(total)}`,
+    const lines = [`本次金额：${formatUSD(unit)} × ${count} 期${copies} = ${formatUSD(total)}`,
       `每份每期额度：${quota} · 每期 ${billingPeriodDays(plan)} 天`,
       `适用模型：${billingPlanModelText(plan)}`];
     if (plan.channel && plan.platform !== false) lines.push(billingChannelText(plan.channel));
@@ -6504,7 +6939,14 @@ function updateBillingPurchaseSummary() {
       lines.push(`追加权益生效：${formatDateTime(subscription.expires_at)}；追加 ${count} 期；新到期时间：${formatDateTime(billingRenewalExpiry(subscription, plan, count))}`);
       lines.push(`当前第 ${subscription.current_period_number} 期，剩余额度 ${formatUSD(subscription.remaining_usd)}；续费保留本周期和剩余额度。`);
     } else lines.push(`将获得 ${quantity} 个独立订阅，每个订阅从第 1 期开始，共 ${count} 期，首期补满 ${formatUSD(allowance)}。`);
-    host.replaceChildren(...lines.map((text) => element("p", {text})));
+    const nodes = lines.map((text) => element("p", {text}));
+    if (discount) {
+      nodes.splice(1, 0, element("p", {className: "billing-purchase-discount"},
+        element("span", {text: "原价"}),
+        element("del", {className: "price-original", text: formatUSD(listTotal)}),
+        element("span", {text: `· 官方 ${discountZheText(discount.ratio)} · 节省 ${formatUSD(decimalString(decimalUnits(listTotal) - decimalUnits(total)))}`})));
+    }
+    host.replaceChildren(...nodes);
   } catch (error) { host.replaceChildren(element("p", {text: friendlyError(error)})); }
   byId("billing-purchase-warning").textContent = kind === "renewal"
     ? "续费按本次套餐配置，在全部已购权益结束后生效。当前周期及待生效权益保持不变，每期额度不结转。"
@@ -6633,6 +7075,8 @@ async function submitBillingPurchase() {
   const payload = {plan_version: draft.plan.version, period_count: count};
   if (draft.plan.amount_tiers?.length) payload.amount_usd = price;
   if (draft.thirdParty) payload.acknowledge_third_party = true;
+  // The server compares the ratio the buyer confirmed with the current one.
+  if (draft.discount) payload.discount_ratio = draft.discount.ratio;
   if (draft.kind === "purchase") {
     payload.plan_id = draft.plan.id;
     payload.quantity = quantity;
@@ -6705,7 +7149,7 @@ async function executeBillingPlanOperation(operation) {
     billingPlanOperation = null;
     byId(operation.kind === "plan" ? "billing-plan-dialog" : "billing-purchase-dialog").close();
     const message = operation.kind === "plan" ? "套餐已保存。已有订阅权益保持有效。"
-      : `${operation.kind === "renewal" ? "续费成功" : `已购买 ${quantity} 个独立订阅`}，已扣款 ${formatUSD(result.total_usd)}，现金余额 ${formatUSD(result.balance_usd)}。`;
+      : `${operation.kind === "renewal" ? "续费成功" : `已购买 ${quantity} 个独立订阅`}，已扣款 ${formatUSD(result.total_usd)}${billingDiscountNote(result.discount)}，现金余额 ${formatUSD(result.balance_usd)}。`;
     const refreshed = await refreshBillingPlanData();
     if (state?.user?.id === operation.userID && identityGeneration === operation.generation) billingPlanMessage(message + (refreshed ? "" : " 部分数据刷新失败，请刷新核对，已完成的操作无需重复提交。"), !refreshed);
   } catch (error) {
@@ -6719,7 +7163,8 @@ async function executeBillingPlanOperation(operation) {
       if (error.status === 409 || error.status === 404) {
         byId(operation.kind === "plan" ? "billing-plan-dialog" : "billing-purchase-dialog").close();
         await refreshBillingPlanData();
-        billingPlanMessage(`套餐或订阅已变化：${friendlyError(error)} 请重新选择并确认。`);
+        billingPlanMessage(error.code === "official_discount_changed" ? "官方折扣已变更，请重新确认价格。"
+          : `套餐或订阅已变化：${friendlyError(error)} 请重新选择并确认。`);
       } else setLocalMessage(form, friendlyError(error));
     }
   } finally {
@@ -13709,6 +14154,7 @@ function bindUI() {
   bindGroupUI();
   bindInvitationUI();
   bindBillingPlanUI();
+  bindOfficialDiscountUI();
   bindBillingChannelUI();
   billingUserSearch = createUserSearch("billing-user-search", selectBillingUser,
     (user) => `现金余额：${formatUSD(user.cash_balance_usd, formatUSD("0"))}`);
@@ -13764,6 +14210,7 @@ function bindUI() {
     clearSensitiveDOM();
     resetBillingUserSearch();
     resetBillingChannels();
+    resetPromotions();
     resetModelMultipliers();
     resetModelPrices();
     globalUserSearch.reset();

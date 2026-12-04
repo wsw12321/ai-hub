@@ -66,7 +66,7 @@ Owner 可据此联系卖家或下架套餐、人工处理买家余额。见[运�
 
 ## 金额规则
 
-- 购买成交额 = 每期单价 × 每份期数 × 购买份数。续费只为所选订阅追加期数。
+- 购买成交额 = 每期单价 × 每份期数 × 购买份数。续费只为所选订阅追加期数。官方折扣只作用于平台套餐，成员套餐始终按原价成交，卖家收入不变，见[官方折扣](official-discount-validation.md)。
 - 购买和续费时，系统按当时的套餐供应商范围判定是否免抽成。范围内至少有一个仍归卖家且尚未释放的账号，并且这些账号全部是本站 API 入口时，该笔成交的抽成比例和金额均为零，卖家收到全部成交额。范围包含外部供应商或官方账号时按商城比例收取；空范围不享受减免。修改范围后的下一笔交易重新判定，历史成交保留原金额。此规则只影响商城成交手续费，模型调用照常鉴权和结算。
 - 抽成 = 成交额 × 抽成比例，**向下取整到 12 位小数**；卖家到账 = 成交额 − 抽成。三者都是精确的十进制数，记入 `marketplace_sales`。
 - 一次购买在一个事务里完成：按用户 ID 顺序锁定买家和卖家的账户（两个成员互相购买也不会死锁），扣买家现金，新增订阅，给卖家新建一笔现金额度并记流水，写成交记录。任何一步失败都整体回滚，例如余额不足时卖家不会收到款项。
@@ -86,17 +86,18 @@ Owner 可据此联系卖家或下架套餐、人工处理买家余额。见[运�
 | `PUT /admin/me/plans/{id}/listing` | 上架或下架（`operation_id`、`version`、`active`） | 成员，近期验证 |
 | `GET /admin/me/plans/{id}/usage` | 套餐用量（按账号） | 成员 |
 | `GET /admin/me/sales?limit=&offset=` | 销售收入（买家匿名） | 成员 |
-| `POST /admin/billing/me/purchases` | 购买，可带 `acknowledge_third_party` | 已登录，近期验证 |
-| `POST /admin/billing/me/subscriptions/{id}/renewals` | 续费，可带 `acknowledge_third_party` | 已登录，近期验证 |
+| `POST /admin/billing/me/purchases` | 购买，可带 `acknowledge_third_party`、`discount_ratio`（平台套餐的官方折扣，成员套餐忽略） | 已登录，近期验证 |
+| `POST /admin/billing/me/subscriptions/{id}/renewals` | 续费，可带 `acknowledge_third_party`、`discount_ratio`（同上） | 已登录，近期验证 |
 | `PUT /admin/billing/me/subscriptions/{id}/third-party-consent` | `{"acknowledged": bool}`，确认或撤回卖家 API Key 供应商（只接受本人的成员套餐订阅） | 已登录，近期验证 |
 | `GET /admin/market/reviews` | 待审核与全部成员套餐 | Owner |
 | `POST /admin/market/reviews/{id}` | `{"decision": "approve"|"reject", "note", "version"}` | Owner，近期验证 |
 | `PUT /admin/market/plans/{id}/suspend` | `{"suspended": bool, "reason"}` | Owner，近期验证 |
 | `GET /admin/market/sales?limit=&offset=` | 全部成交 | Owner |
+| `PUT /admin/billing/official-discount` | `{"enabled": bool, "ratio", "revision", "operation_id"}`，只作用于平台套餐 | Owner，近期验证 |
 
 成员访问 Owner 接口得到 403；Owner 访问成员的 `/admin/me/plans`、`/admin/me/sales` 也得到 403。读写他人的套餐一律返回 404，不暴露是否存在。
 
-主要错误码：`marketplace_disabled`（404）、`seller_plan_limit`、`plan_not_on_sale`、`third_party_acknowledgement_required`、`seller_plan_suspended`、`plan_review_state`、`billing_plan_changed`（均为 409）、`self_purchase`（400）。
+主要错误码：`marketplace_disabled`（404）、`seller_plan_limit`、`plan_not_on_sale`、`third_party_acknowledgement_required`、`seller_plan_suspended`、`plan_review_state`、`billing_plan_changed`、`official_discount_changed`（均为 409）、`self_purchase`（400）。
 
 ## 审计
 

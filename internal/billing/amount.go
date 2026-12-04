@@ -96,6 +96,46 @@ func parseBounded(value string, scale int, signed, allowZero bool) (string, erro
 	return canonical, nil
 }
 
+// ParseDiscountRatio validates a price discount ratio: greater than zero, at
+// most one and with at most six fractional digits. The result is canonical, so
+// "1.000000" and "1" compare equal.
+func ParseDiscountRatio(value string) (string, error) {
+	canonical, err := ParseInput(value, false, false)
+	if err != nil {
+		return "", err
+	}
+	ratio, _ := new(big.Rat).SetString(canonical)
+	if ratio.Cmp(big.NewRat(1, 1)) > 0 {
+		return "", ErrInvalidDecimal
+	}
+	return canonical, nil
+}
+
+// DiscountedPrice returns price*ratio rounded half away from zero to twelve
+// decimal places. The price may carry the ledger's twelve fractional digits.
+// A discount that rounds a positive price down to zero is rejected so that a
+// plan can never be sold for nothing by accident.
+func DiscountedPrice(price, ratio string) (string, error) {
+	price, err := ParseRate(price)
+	if err != nil {
+		return "", fmt.Errorf("invalid price: %w", err)
+	}
+	ratio, err = ParseDiscountRatio(ratio)
+	if err != nil {
+		return "", fmt.Errorf("invalid discount ratio: %w", err)
+	}
+	p, _ := new(big.Rat).SetString(price)
+	r, _ := new(big.Rat).SetString(ratio)
+	result, err := RoundAmount(new(big.Rat).Mul(p, r))
+	if err != nil {
+		return "", err
+	}
+	if _, err := ParseRate(result); err != nil {
+		return "", fmt.Errorf("discounted price rounds to zero: %w", ErrInvalidDecimal)
+	}
+	return result, nil
+}
+
 // MultiplyToAmount returns left*right rounded half away from zero to twelve
 // decimal places. It is used for recharge conversion snapshots.
 func MultiplyToAmount(left, right string) (string, error) {

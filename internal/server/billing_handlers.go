@@ -340,6 +340,8 @@ func (s *Server) billingStoreError(w http.ResponseWriter, r *http.Request, opera
 		httpx.WriteError(w, r, http.StatusBadRequest, "invalid_request_error", "insufficient_balance", "现金余额不足")
 	case errors.Is(err, store.ErrBillingOperationCleaned):
 		httpx.WriteError(w, r, http.StatusConflict, "invalid_request_error", "billing_operation_cleaned", "此 operation_id 的历史账务已清理，禁止再次执行；请为新操作使用新的 ID")
+	case errors.Is(err, store.ErrOfficialDiscountChanged):
+		httpx.WriteError(w, r, http.StatusConflict, "invalid_request_error", "official_discount_changed", "官方折扣已变更，请刷新后重新确认价格")
 	case errors.Is(err, store.ErrBillingPlanChanged):
 		httpx.WriteError(w, r, http.StatusConflict, "invalid_request_error", "billing_plan_changed", "套餐或订阅配置已变更，或续费绑定已失效；请刷新后重新确认")
 	case errors.Is(err, store.ErrConflict):

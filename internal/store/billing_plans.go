@@ -74,6 +74,9 @@ type PurchaseBillingPlanParams struct {
 	// supplier may serve a seller plan and see those requests.
 	AcknowledgeThirdParty bool
 	LocalSupplierBases    []string // canonical bases from deployment configuration
+	// DiscountRatio is the official discount ratio the buyer confirmed. Empty
+	// means "1": no discount. Seller plans ignore it.
+	DiscountRatio string
 }
 
 type RenewBillingSubscriptionParams struct {
@@ -85,6 +88,7 @@ type RenewBillingSubscriptionParams struct {
 	AmountUSD                              string
 	AcknowledgeThirdParty                  bool
 	LocalSupplierBases                     []string
+	DiscountRatio                          string
 }
 
 type BillingPlanTransaction struct {
@@ -96,6 +100,8 @@ type BillingPlanTransaction struct {
 	BalanceUSD    string                     `json:"balance_usd"`
 	Subscription  BillingSubscriptionState   `json:"subscription"`
 	Ledger        BillingLedgerEntry         `json:"ledger"`
+	// Discount is set when an official discount reduced TotalUSD.
+	Discount *PlanDiscountApplied `json:"discount,omitempty"`
 }
 
 // This is stored alongside the ledger so replay never consults mutable plans,
@@ -108,6 +114,7 @@ type billingTransactionSnapshot struct {
 	TotalUSD                string                     `json:"total_usd,omitempty"`
 	BalanceUSD              string                     `json:"balance_usd,omitempty"`
 	Subscription            *BillingSubscriptionState  `json:"subscription,omitempty"`
+	Discount                *PlanDiscountApplied       `json:"discount,omitempty"`
 }
 
 func billingPlanAuditMetadata(plan BillingPlan) map[string]any {
@@ -694,13 +701,15 @@ func (s *Store) RenewBillingSubscription(ctx context.Context, params RenewBillin
 		BillingWriteParams: params.BillingWriteParams, UserID: params.UserID, PlanVersion: params.PlanVersion,
 		SubscriptionConfigVersion: params.SubscriptionConfigVersion, PeriodCount: params.PeriodCount,
 		Quantity: 1, AmountUSD: params.AmountUSD, AcknowledgeThirdParty: params.AcknowledgeThirdParty,
-		LocalSupplierBases: params.LocalSupplierBases,
+		LocalSupplierBases: params.LocalSupplierBases, DiscountRatio: params.DiscountRatio,
 	}, params.SubscriptionID)
 }
 
 // transactBillingPlan buys or renews a plan. A seller plan also pays its
 // seller (see recordPlanSaleTx): both billing accounts are locked in UUID
-// order before anything else, and the plan must be on sale.
+// order before anything else, and the plan must be on sale. An official plan
+// is charged at the official discount the buyer confirmed (order.DiscountRatio,
+// empty meaning "1"); a different current discount refuses the transaction.
 func (s *Store) transactBillingPlan(ctx context.Context, order PurchaseBillingPlanParams, subscriptionID string) (BillingPlanTransaction, error) {
 	var result BillingPlanTransaction
 	params := order.BillingWriteParams
@@ -712,6 +721,13 @@ func (s *Store) transactBillingPlan(ctx context.Context, order PurchaseBillingPl
 	}
 	if userID == "" || userID != params.ActorUserID || order.PlanVersion < 1 || order.SubscriptionConfigVersion < 0 || count < 1 || count > 99 || quantity < 1 || quantity > MaxBillingPlanQuantity {
 		return result, fmt.Errorf("%w: invalid plan transaction", ErrInvalid)
+	}
+	if order.DiscountRatio != "" {
+		canonical, err := decimal.ParseDiscountRatio(order.DiscountRatio)
+		if err != nil {
+			return result, fmt.Errorf("%w: invalid discount ratio", ErrInvalid)
+		}
+		order.DiscountRatio = canonical
 	}
 	params.At = normalizedBillingTime(params.At, s.now)
 	params.Reason = strings.TrimSpace(params.Reason)
@@ -731,6 +747,11 @@ func (s *Store) transactBillingPlan(ctx context.Context, order PurchaseBillingPl
 		}
 		order.AmountUSD = amount
 		fingerprintParts = append(fingerprintParts, "amount_usd", amount)
+	}
+	if order.DiscountRatio != "" {
+		// Only a request that names a ratio changes the fingerprint, so a retry
+		// from an older client keeps replaying its original result.
+		fingerprintParts = append(fingerprintParts, "discount_ratio", order.DiscountRatio)
 	}
 	fingerprint := billingOperationFingerprint(fingerprintParts...)
 	err := s.withTx(ctx, nil, func(tx *sql.Tx) error {
@@ -771,7 +792,7 @@ func (s *Store) transactBillingPlan(ctx context.Context, order PurchaseBillingPl
 				return fmt.Errorf("incomplete plan transaction snapshot: %w", ErrConflict)
 			}
 			subscriptions := append([]BillingSubscriptionState{*snap.Subscription}, snap.AdditionalSubscriptions...)
-			result = BillingPlanTransaction{Plan: *snap.Plan, PeriodCount: snap.PeriodCount, Quantity: snap.Quantity, TotalUSD: snap.TotalUSD, BalanceUSD: snap.BalanceUSD, Subscription: *snap.Subscription, Subscriptions: subscriptions, Ledger: entry}
+			result = BillingPlanTransaction{Plan: *snap.Plan, PeriodCount: snap.PeriodCount, Quantity: snap.Quantity, TotalUSD: snap.TotalUSD, BalanceUSD: snap.BalanceUSD, Subscription: *snap.Subscription, Subscriptions: subscriptions, Ledger: entry, Discount: snap.Discount}
 			return nil
 		}
 		if renew {
@@ -835,6 +856,27 @@ func (s *Store) transactBillingPlan(ctx context.Context, order PurchaseBillingPl
 				}
 			}
 		}
+		// Only official plans are discounted; a seller plan never reads the
+		// setting and pays its seller from the list price.
+		unitPrice := plan.PriceUSD
+		var discount *PlanDiscountApplied
+		if seller == "" {
+			official, err := officialPlanDiscountTx(ctx, tx, order.DiscountRatio)
+			if err != nil {
+				return err
+			}
+			if official != nil {
+				listTotal, err := billingPlanTotal(plan.PriceUSD, count*quantity)
+				if err != nil {
+					return err
+				}
+				unitPrice, err = decimal.DiscountedPrice(plan.PriceUSD, official.Ratio)
+				if err != nil {
+					return fmt.Errorf("%w: discounted plan price is not chargeable", ErrInvalid)
+				}
+				discount = &PlanDiscountApplied{Ratio: official.Ratio, Revision: official.Revision, UnitPriceUSD: unitPrice, ListTotalUSD: listTotal}
+			}
+		}
 		if renew {
 			var currentConfig int64
 			if err := tx.QueryRowContext(ctx, `SELECT config_version FROM billing_subscriptions WHERE user_id=$1 AND id=$2 FOR UPDATE`, userID, subscriptionID).Scan(&currentConfig); err != nil {
@@ -876,7 +918,7 @@ func (s *Store) transactBillingPlan(ctx context.Context, order PurchaseBillingPl
 		} else if _, err := billingExpiryDays(params.At, plan.PeriodDays, count); err != nil {
 			return err
 		}
-		total, err := billingPlanTotal(plan.PriceUSD, count*quantity)
+		total, err := billingPlanTotal(unitPrice, count*quantity)
 		if err != nil {
 			return err
 		}
@@ -895,7 +937,7 @@ func (s *Store) transactBillingPlan(ctx context.Context, order PurchaseBillingPl
 			}
 		}
 		first := subscriptions[0]
-		snapshot, err := json.Marshal(billingTransactionSnapshot{Plan: &plan, PeriodCount: count, Quantity: quantity, TotalUSD: total, BalanceUSD: balance, Subscription: &first, AdditionalSubscriptions: subscriptions[1:]})
+		snapshot, err := json.Marshal(billingTransactionSnapshot{Plan: &plan, PeriodCount: count, Quantity: quantity, TotalUSD: total, BalanceUSD: balance, Subscription: &first, AdditionalSubscriptions: subscriptions[1:], Discount: discount})
 		if err != nil {
 			return err
 		}
@@ -927,10 +969,15 @@ func (s *Store) transactBillingPlan(ctx context.Context, order PurchaseBillingPl
 				}
 			}
 		}
-		if err := appendBillingAuditTx(ctx, tx, params, "billing."+opType, "subscription", first.ID, map[string]any{"operation_id": params.OperationID, "plan": billingPlanAuditMetadata(plan), "period_count": count, "quantity": quantity, "total_usd": total}); err != nil {
+		metadata := map[string]any{"operation_id": params.OperationID, "plan": billingPlanAuditMetadata(plan), "period_count": count, "quantity": quantity, "total_usd": total}
+		if discount != nil {
+			metadata["discount"] = map[string]any{"ratio": discount.Ratio, "revision": discount.Revision,
+				"unit_price_usd": discount.UnitPriceUSD, "list_total_usd": discount.ListTotalUSD}
+		}
+		if err := appendBillingAuditTx(ctx, tx, params, "billing."+opType, "subscription", first.ID, metadata); err != nil {
 			return err
 		}
-		result = BillingPlanTransaction{Plan: plan, PeriodCount: count, Quantity: quantity, TotalUSD: total, BalanceUSD: balance, Subscription: first, Subscriptions: subscriptions, Ledger: entry}
+		result = BillingPlanTransaction{Plan: plan, PeriodCount: count, Quantity: quantity, TotalUSD: total, BalanceUSD: balance, Subscription: first, Subscriptions: subscriptions, Ledger: entry, Discount: discount}
 		return nil
 	})
 	return result, err

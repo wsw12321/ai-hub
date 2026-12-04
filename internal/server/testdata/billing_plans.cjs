@@ -28,6 +28,7 @@ class Element {
   append(...children) { for (const child of children) { child.parentElement = this; this.children.push(child); } }
   replaceChildren(...children) { this.text = ""; this.children = []; this.append(...children); }
   setAttribute(name, value) { this.attributes[name] = String(value); if (name === "name") this.name = value; }
+  getAttribute(name) { return this.attributes[name] ?? null; }
   addEventListener(name, callback) { this.listeners[name] = callback; }
   showModal() { this.open = true; }
   close() { this.open = false; this.listeners.close?.(); }
@@ -82,6 +83,8 @@ function dashboard(role = "member", sub = subscription) {
     form.className = "billing-subscription-form";
     const disable = new Element("button"); disable.dataset.disableSubscription = tier; form.append(disable);
   }
+  const discountForm = createForm("official-discount-form", ["enabled", "ratio"]);
+  discountForm.elements.enabled.type = "checkbox";
   const context = vm.createContext({
     initialPlan: structuredClone(plan), initialSub: sub ? structuredClone(sub) : null, role,
     document: {getElementById: node, createElement: (tag) => new Element(tag), querySelectorAll: (selector) => root.querySelectorAll(selector)},
@@ -92,7 +95,10 @@ function dashboard(role = "member", sub = subscription) {
       if (!options?.method) {
         reads.push(url);
         if (url === "/admin/billing/channels") return {channels: [channel, customChannel]};
-        return {plans: [structuredClone(plan)]};
+        // The catalog carries the official discount only when a test sets one.
+        const catalog = {plans: [structuredClone(plan)]};
+        if (context.catalogDiscount) catalog.official_discount = structuredClone(context.catalogDiscount);
+        return catalog;
       }
       writes.push({url, method: options.method, body: options.body});
       if (context.response) return context.response(url, options);
@@ -105,7 +111,7 @@ function dashboard(role = "member", sub = subscription) {
     billingDetail = {user: state.user, cash_balance_usd: "100", subscriptions: initialSub ? [initialSub] : []};
     billingPlans = [initialPlan]; const productionAPI = api; api = request; let refreshes = 0;
     refreshBillingPlanData = async () => { refreshes++; return true; }; notice = () => {}; loadFormModelPicker = () => {}; selectedPickerModels = () => ["gpt-a"];`);
-  return {run, context, writes, reads, confirmations, node, purchase, editor,
+  return {run, context, writes, reads, confirmations, node, purchase, editor, discountForm,
     controls: (selector) => root.querySelectorAll(selector),
     open: (kind = "purchase") => run(`openBillingPurchase(initialPlan, "${kind}", "${kind}" === "renewal" ? initialSub : null)`),
     confirm: () => { purchase.elements.confirmed.checked = true; },
@@ -472,4 +478,314 @@ test("refresh after a completed transaction includes balances, subscriptions, le
   page.run("let refreshedParts = []; loadBillingPlans = async () => refreshedParts.push('plans'); loadBillingDetail = async (id, offset) => refreshedParts.push(`detail:${id}:${offset}`); loadBillingUsers = async () => refreshedParts.push('users')");
   assert.equal(await page.run("refreshBillingPlanData()"), true);
   assert.deepEqual(page.snapshot("refreshedParts"), ["plans", "detail:self:0", "users"]);
+});
+
+// Official discount. Shared with internal/billing: Go asserts the same vectors.
+const discountView = (ratio, revision, enabled = true) => JSON.stringify({enabled, ratio, revision, updated_at: "2099-01-01T00:00:00Z"});
+const cardFor = (page, id) => page.node("billing-plans").children.find((card) => card.dataset.planID === id);
+const sellerPlan = {...plan, id: "seller-plan", name: "成员套餐", platform: false, channel_id: null, channel: null, seller_name: "Alice", version: 2};
+
+test("discounted prices and ratios match the shared server vectors", () => {
+  const page = dashboard();
+  for (const [price, ratio, want] of [["9.99", "0.85", "8.491500000000"], ["0.100000000001", "0.85", "0.085000000001"],
+    ["0.000000000001", "0.5", "0.000000000001"], ["10.000000000000", "0.8", "8.000000000000"]]) {
+    assert.equal(page.run(`billingDiscountedPrice(${JSON.stringify(price)}, ${JSON.stringify(ratio)})`), want, `${price} × ${ratio}`);
+  }
+  assert.throws(() => page.run('billingDiscountedPrice("0.000000000001", "0.4")'), /无法按此折扣购买/);
+  for (const raw of ["0", "1.000001", "0.1234567", "-0.5", " 0.5", "abc", "0.000000", "", "1e-1", ".5"]) {
+    assert.throws(() => page.run(`parseDiscountRatio(${JSON.stringify(raw)})`), /折扣比须大于 0/, raw);
+  }
+  for (const [raw, want] of [["1", "1"], ["0.8", "0.8"], ["0.000001", "0.000001"], ["1.000000", "1"], ["0.850", "0.85"]]) {
+    assert.equal(page.run(`parseDiscountRatio(${JSON.stringify(raw)})`), want);
+  }
+  assert.equal(page.run('discountZheText("0.85")'), "8.5 折");
+  assert.equal(page.run('discountZheText("0.8")'), "8 折");
+  assert.equal(page.run('discountZheText("0.05")'), "0.5 折");
+});
+
+test("official plans show the struck list price and discounted price; member plans stay at list price", () => {
+  const page = dashboard();
+  page.run(`initialPlan.price_usd = "10.000000000000"; billingPlans = [initialPlan, ${JSON.stringify(sellerPlan)}];
+    adoptOfficialDiscount(${discountView("0.8", 3)}); renderBillingPlans();`);
+  const official = cardFor(page, "plan-one"), member = cardFor(page, "seller-plan");
+  assert.equal(official.dataset.discount, "0.8");
+  assert.equal(official.querySelector("del").textContent, "US$10.00");
+  assert.equal(official.querySelector(".price-current").textContent, "US$8.00");
+  assert.equal(official.querySelector(".price-saving").textContent, "每期立省 US$2.00");
+  assert.match(official.querySelector("header").textContent, /官方 8 折/);
+  assert.equal(member.dataset.discount, undefined);
+  assert.equal(member.querySelector("del"), null);
+  assert.match(member.textContent, /US\$0\.100000000001 \/ 期/);
+  // An older revision never replaces a newer one; a disabled or 1.0 ratio lists at full price.
+  assert.equal(page.run(`adoptOfficialDiscount(${discountView("0.5", 2)})`), false);
+  assert.equal(page.run("officialDiscountView.ratio"), "0.8");
+  for (const view of [discountView("0.8", 4, false), discountView("1.000000", 5)]) {
+    page.run(`adoptOfficialDiscount(${view}); renderBillingPlans();`);
+    assert.equal(cardFor(page, "plan-one").querySelector("del"), null);
+    assert.match(cardFor(page, "plan-one").textContent, /US\$10\.00 \/ 期/);
+  }
+  // One unusable quote falls back to the list price without hiding the catalog.
+  page.run(`initialPlan.price_usd = "0.000000000001"; adoptOfficialDiscount(${discountView("0.4", 6)}); renderBillingPlans();`);
+  assert.equal(page.node("billing-plans").children.length, 2);
+  assert.equal(cardFor(page, "plan-one").querySelector("del"), null);
+});
+
+test("purchase and renewal confirm the frozen discounted quote and send its ratio", async () => {
+  for (const kind of ["purchase", "renewal"]) {
+    const page = dashboard();
+    page.run(`initialPlan.price_usd = "10.000000000000"; adoptOfficialDiscount(${discountView("0.8", 3)});`);
+    page.open(kind);
+    // Screen readers hear which price is the list price and which is charged.
+    assert.match(page.node("billing-purchase-plan").textContent, /日常套餐 · 每期\s+原价\s+US\$10\.00\s+折后价\s+US\$8\.00\s+（官方 8 折）/);
+    assert.deepEqual(page.node("billing-purchase-plan").querySelectorAll(".sr-only").map((label) => label.textContent), ["原价", "折后价"]);
+    let summary = page.node("billing-purchase-summary").textContent;
+    assert.match(summary, /本次金额：US\$8\.00 × 2 期(?: × 1 份)? = US\$16\.00/);
+    assert.match(summary, /原价\s+US\$20\.00\s+· 官方 8 折 · 节省 US\$4\.00/);
+    if (kind === "renewal") assert.match(summary, /追加 2 期/);
+    // A newer discount arriving while the dialog is open does not change the confirmed quote.
+    page.run(`adoptOfficialDiscount(${discountView("0.5", 4)})`);
+    page.purchase.elements.period_count.value = "3"; page.run("updateBillingPurchaseSummary()");
+    summary = page.node("billing-purchase-summary").textContent;
+    assert.match(summary, /本次金额：US\$8\.00 × 3 期(?: × 1 份)? = US\$24\.00/);
+    assert.match(summary, /原价\s+US\$30\.00\s+· 官方 8 折 · 节省 US\$6\.00/);
+    page.context.response = async () => ({plan: structuredClone(plan), subscription: structuredClone(subscription), total_usd: "24.000000000000", balance_usd: "76",
+      discount: {ratio: "0.8", revision: 3, unit_price_usd: "8.000000000000", list_total_usd: "30.000000000000"}});
+    page.confirm(); await page.run("submitBillingPurchase()");
+    const body = JSON.parse(page.writes[0].body);
+    assert.equal(body.discount_ratio, "0.8");
+    assert.equal(body.period_count, 3);
+    assert.equal(page.writes[0].url, kind === "purchase" ? "/admin/billing/me/purchases" : "/admin/billing/me/subscriptions/sub-one/renewals");
+    assert.match(page.node("billing-plan-message").textContent, /(?:续费成功|已购买 1 个独立订阅)，已扣款 US\$24\.00（原价 US\$30\.00，官方 8 折），现金余额 US\$76\.00。/);
+  }
+});
+
+test("the frozen discount applies to every copy and period of a custom amount but never lowers its quota", async () => {
+  const page = dashboard();
+  page.run(`Object.assign(initialPlan, {tier: "custom", period_days: 10, amount_tiers: [{threshold_usd: "10", multiplier: "1.5"}]});
+    adoptOfficialDiscount(${discountView("0.8", 3)}); renderBillingPlans();`);
+  // A custom-amount card has no list price to strike through but still names the discount.
+  const card = cardFor(page, "plan-one");
+  assert.equal(card.dataset.discount, "0.8");
+  assert.equal(card.querySelector("del"), null);
+  assert.match(card.querySelector("header").textContent, /官方 8 折/);
+  assert.match(card.querySelector(".price-saving").textContent, /按所填金额的 8 折扣款/);
+  page.open();
+  assert.equal(page.node("billing-purchase-plan").textContent, "日常套餐（官方 8 折）");
+  page.purchase.elements.quantity.value = "2";
+  page.purchase.elements.period_count.value = "3";
+  page.purchase.elements.amount_usd.value = "15.5";
+  page.run("updateBillingPurchaseSummary()");
+  const summary = page.node("billing-purchase-summary").textContent;
+  assert.match(summary, /本次金额：US\$12\.40 × 3 期 × 2 份 = US\$74\.40/);
+  assert.match(summary, /原价\s+US\$93\.00\s+· 官方 8 折 · 节省 US\$18\.60/);
+  assert.match(summary, /US\$15\.50 × 1\.5 = US\$23\.25/);
+  // A list amount whose discounted price rounds to zero is refused before sending.
+  page.purchase.elements.amount_usd.value = "0.000000000001";
+  page.run(`adoptOfficialDiscount(${discountView("0.4", 4)})`);
+  page.run(`billingPurchaseDraft.discount = {ratio: "0.4", revision: 4}`);
+  page.confirm();
+  await assert.rejects(page.run("submitBillingPurchase()"), /无法按此折扣购买/);
+  assert.equal(page.writes.length, 0);
+  page.run(`billingPurchaseDraft.discount = {ratio: "0.8", revision: 3}`);
+  page.purchase.elements.amount_usd.value = "15.5";
+  page.context.response = async () => ({plan, subscription, subscriptions: [subscription, {...subscription, id: "sub-two"}], total_usd: "74.4", balance_usd: "25.6",
+    discount: {ratio: "0.8", revision: 3, unit_price_usd: "12.400000000000", list_total_usd: "93.000000000000"}});
+  await page.run("submitBillingPurchase()");
+  assert.deepEqual(JSON.parse(page.writes[0].body), {plan_id: plan.id, plan_version: 4, period_count: 3, quantity: 2, amount_usd: "15.5", discount_ratio: "0.8", operation_id: "operation-1"});
+  assert.match(page.node("billing-plan-message").textContent, /已购买 2 个独立订阅，已扣款 US\$74\.40（原价 US\$93\.00，官方 8 折）/);
+});
+
+test("member plans and manual drafts never send a discount ratio", async () => {
+  const page = dashboard();
+  page.run(`adoptOfficialDiscount(${discountView("0.8", 3)}); openBillingPurchase(${JSON.stringify(sellerPlan)})`);
+  assert.equal(page.run("billingPurchaseDraft.discount"), null);
+  assert.match(page.node("billing-purchase-summary").textContent, /本次金额：US\$0\.100000000001 × 2 期/);
+  assert.doesNotMatch(page.node("billing-purchase-summary").textContent, /原价/);
+  page.confirm(); await page.run("submitBillingPurchase()");
+  assert.equal(Object.hasOwn(JSON.parse(page.writes[0].body), "discount_ratio"), false);
+  // A draft built without a discount (older callers) is treated as list price.
+  page.run(`billingPurchaseDraft = {kind: "purchase", plan: initialPlan, userID: "self", generation: identityGeneration, thirdParty: false};`);
+  page.confirm(); await page.run("submitBillingPurchase()");
+  assert.equal(Object.hasOwn(JSON.parse(page.writes[1].body), "discount_ratio"), false);
+});
+
+test("a changed official discount closes the dialog, refreshes and asks for a new confirmation", async () => {
+  const page = dashboard();
+  // The catalog refresh is the real one; only the other refresh parts are skipped.
+  page.run(`initialPlan.price_usd = "10"; adoptOfficialDiscount(${discountView("0.8", 3)}); let stateRefreshes = 0; refreshState = async () => { stateRefreshes++; };
+    refreshBillingPlanData = async () => { refreshes++; await loadBillingPlans(); return true; };`);
+  page.open(); page.confirm();
+  // The Owner changed the ratio after the dialog opened.
+  page.context.catalogDiscount = JSON.parse(discountView("0.5", 4));
+  page.context.response = async () => { throw Object.assign(new Error("官方折扣已变更，请刷新后重新确认价格"), {status: 409, code: "official_discount_changed"}); };
+  await page.run("submitBillingPurchase()");
+  assert.equal(page.node("billing-purchase-dialog").open, false);
+  assert.equal(page.run("billingPlanOperation"), null);
+  assert.equal(page.run("refreshes"), 1);
+  assert.equal(page.node("billing-plan-message").textContent, "官方折扣已变更，请重新确认价格。");
+  // The refreshed catalog brought the new ratio to the cards and the banner.
+  assert.equal(page.run("officialDiscountView.ratio"), "0.5");
+  assert.equal(cardFor(page, "plan-one").dataset.discount, "0.5");
+  assert.match(page.node("promotion-banner").textContent, /购买或续费官方套餐享 5 折/);
+  page.context.response = null; page.open();
+  assert.equal(page.purchase.elements.confirmed.checked, false);
+  assert.match(page.node("billing-purchase-summary").textContent, /本次金额：US\$5\.00 × 2 期 × 1 份 = US\$10\.00/);
+  page.confirm(); await page.run("submitBillingPurchase()");
+  assert.equal(JSON.parse(page.writes[1].body).discount_ratio, "0.5");
+  assert.notEqual(JSON.parse(page.writes[0].body).operation_id, JSON.parse(page.writes[1].body).operation_id);
+});
+
+test("state reads and catalog loads bring fresh discount data to the banner and cards", async () => {
+  const page = dashboard();
+  // Everything renderState draws besides the promotions is out of scope here.
+  page.run(`for (const name of ["renderMarketReviewBadge", "stopProviderOAuth", "renderCurrentIdentity", "renderDevices", "renderProjects",
+    "renderAPIKeys", "renderPasskeys", "renderLoginMethods", "renderIdentityLink", "renderSelects", "renderBrowserHandoff",
+    "renderResourceSummary", "renderOnboarding", "routeFromHash"]) globalThis[name] = () => {};`);
+  const banner = page.node("promotion-banner");
+  const session = (promotions) => JSON.stringify({user: {id: "self", role: "member"}, recently_verified: true, ...(promotions ? {promotions} : {})});
+  const reduced = {...channel, revision: 2, families: {...channel.families, gpt: {enabled: true, multiplier: "0.800000000000"}}};
+  page.run(`renderState(${session({official_discount: JSON.parse(discountView("0.8", 3)), default_channel: reduced})})`);
+  assert.equal(banner.classList.contains("hidden"), false);
+  assert.match(banner.textContent, /购买或续费官方套餐享 8 折/);
+  assert.match(banner.textContent, /默认渠道降价：\s*GPT 0\.8×/);
+  assert.equal(cardFor(page, "plan-one").dataset.discount, "0.8");
+  // A catalog load carrying a newer setting moves the cards and the banner to it.
+  page.context.catalogDiscount = JSON.parse(discountView("0.75", 4));
+  await page.run("loadBillingPlans()");
+  assert.equal(page.reads.at(-1), "/admin/billing/plans");
+  assert.equal(page.run("officialDiscountView.ratio"), "0.75");
+  assert.equal(cardFor(page, "plan-one").dataset.discount, "0.75");
+  assert.match(cardFor(page, "plan-one").querySelector("header").textContent, /官方 7\.5 折/);
+  assert.match(banner.textContent, /购买或续费官方套餐享 7\.5 折/);
+  // A state read without promotions (the server failed to read them) or with an older revision changes nothing.
+  page.run(`renderState(${session(null)}); renderState(${session({official_discount: JSON.parse(discountView("0.9", 3))})})`);
+  assert.equal(page.run("officialDiscountView.ratio"), "0.75");
+  assert.match(banner.textContent, /享 7\.5 折/);
+  // A catalog without the key keeps the shown setting; a newer state read turns the discount off.
+  page.context.catalogDiscount = null;
+  await page.run("loadBillingPlans()");
+  assert.equal(cardFor(page, "plan-one").dataset.discount, "0.75");
+  page.run(`renderState(${session({official_discount: JSON.parse(discountView("0.75", 5, false))})})`);
+  assert.equal(cardFor(page, "plan-one").dataset.discount, undefined);
+  assert.doesNotMatch(banner.textContent, /官方套餐享/);
+  assert.match(banner.textContent, /默认渠道降价/);
+});
+
+test("the promotion banner shows active offers, stays dismissed for the same content and hides without offers", () => {
+  const page = dashboard();
+  const banner = page.node("promotion-banner");
+  const reducedChannel = (revision, gpt = "0.800000000000") => JSON.stringify({...channel, revision, families: {
+    gpt: {enabled: true, multiplier: gpt}, gemini: {enabled: false, multiplier: "0.5"}, claude: {enabled: true, multiplier: "0.900000000000"}}});
+  page.run("renderPromotionBanner()");
+  assert.equal(banner.classList.contains("hidden"), true);
+  page.run(`adoptPromotions({official_discount: ${discountView("0.8", 3)}, default_channel: ${reducedChannel(2)}})`);
+  assert.equal(banner.classList.contains("hidden"), false);
+  assert.match(banner.textContent, /官方 8 折\s+购买或续费官方套餐享 8 折，结算自动生效。\s+查看套餐 →/);
+  assert.match(banner.textContent, /默认渠道降价：\s*GPT 0\.8×（8 折）\s*、\s*Claude 0\.9×（9 折）\s*，绑定默认渠道的官方套餐额度消耗更少。/);
+  assert.doesNotMatch(banner.textContent, /Gemini/);
+  assert.equal(banner.querySelector("a").attributes.href, "#plans");
+  const close = banner.querySelector(".promotion-banner-close");
+  assert.equal(close.attributes["aria-label"], "关闭优惠提示");
+  const focused = [];
+  page.node("content").focus = (options) => focused.push(JSON.stringify(options));
+  close.listeners.click();
+  assert.equal(banner.classList.contains("hidden"), true);
+  // The removed button hands keyboard focus to the page content.
+  assert.deepEqual(focused, ['{"preventScroll":true}']);
+  // Repeated state reads with the same content keep it dismissed.
+  page.run(`adoptPromotions({official_discount: ${discountView("0.8", 3)}, default_channel: ${reducedChannel(2)}})`);
+  assert.equal(banner.classList.contains("hidden"), true);
+  // New content shows it again.
+  page.run(`adoptPromotions({official_discount: ${discountView("0.7", 4)}})`);
+  assert.equal(banner.classList.contains("hidden"), false);
+  assert.match(banner.textContent, /购买或续费官方套餐享 7 折/);
+  assert.match(banner.textContent, /默认渠道降价/);
+  // Only the default channel left: no discount item.
+  page.run(`adoptPromotions({official_discount: ${discountView("0.7", 5, false)}})`);
+  assert.doesNotMatch(banner.textContent, /官方套餐享/);
+  assert.match(banner.textContent, /GPT 0\.8×/);
+  // No offers at all hides the banner; a stale response cannot bring it back.
+  page.run(`adoptPromotions({default_channel: ${reducedChannel(3, "1")}}); adoptPromotions({default_channel: {...${reducedChannel(3, "1")}, families: {gpt: {enabled: true, multiplier: "1"}, gemini: {enabled: true, multiplier: "1"}, claude: {enabled: true, multiplier: "1"}}}})`);
+  assert.equal(banner.classList.contains("hidden"), true);
+  assert.equal(banner.children.length, 0);
+  page.run(`adoptPromotions({official_discount: ${discountView("0.8", 3)}, default_channel: ${reducedChannel(2)}})`);
+  assert.equal(banner.classList.contains("hidden"), true);
+  // A missing promotions object changes nothing; a reset forgets everything.
+  page.run(`adoptPromotions({official_discount: ${discountView("0.6", 6)}}); adoptPromotions(undefined)`);
+  assert.equal(banner.classList.contains("hidden"), false);
+  page.run("resetPromotions()");
+  assert.equal(banner.classList.contains("hidden"), true);
+  assert.equal(page.run("officialDiscountView"), null);
+  assert.equal(page.run("defaultChannelView"), null);
+  page.run("state = null; officialDiscountView = {enabled: true, ratio: '0.5', revision: 9}; renderPromotionBanner()");
+  assert.equal(banner.classList.contains("hidden"), true);
+});
+
+test("Owner discount form validates, previews, protects edits and retries with a stable operation", async () => {
+  const page = dashboard("owner");
+  const form = page.discountForm, {enabled, ratio} = form.elements;
+  const submit = () => page.run("submitOfficialDiscount()");
+  page.run("syncOfficialDiscountControls()");
+  assert.equal(page.node("official-discount-save").disabled, true);
+  await assert.rejects(submit(), /尚未加载/);
+  page.run(`adoptPromotions({official_discount: ${discountView("1", 1, false)}})`);
+  assert.equal(enabled.checked, false); assert.equal(ratio.value, "1");
+  assert.equal(page.node("official-discount-status").textContent, "未开启");
+  assert.equal(page.node("official-discount-save").disabled, false);
+  assert.match(page.node("official-discount-preview").textContent, /折扣比 1 即原价/);
+  enabled.checked = true;
+  for (const raw of ["0", "1.5", "0.1234567", "abc", ""]) {
+    ratio.value = raw;
+    await assert.rejects(submit(), /折扣比须大于 0 且不超过 1，最多 6 位小数/, raw);
+  }
+  assert.equal(page.writes.length, 0);
+  ratio.value = "0.8"; page.run("updateOfficialDiscountPreview()");
+  assert.equal(page.node("official-discount-preview").textContent, "8 折 · 例：US$10.00 → US$8.00");
+  ratio.value = "0.85"; page.run("updateOfficialDiscountPreview()");
+  assert.equal(page.node("official-discount-preview").textContent, "8.5 折 · 例：US$10.00 → US$8.50");
+  // Another page saves while this form holds an edit: the edit stays and a warning shows.
+  page.run(`adoptPromotions({official_discount: ${discountView("0.9", 2)}})`);
+  assert.equal(enabled.checked, true); assert.equal(ratio.value, "0.85");
+  assert.match(page.message(form), /设置已在其他页面更新/);
+  // Saving the stale edit conflicts, loads the newest setting and refreshes the catalog.
+  page.context.response = async () => { throw Object.assign(new Error("折扣设置已在其他页面修改，请刷新后重试"), {status: 409, code: "official_discount_conflict"}); };
+  await submit();
+  assert.equal(JSON.parse(page.writes[0].body).revision, 1);
+  assert.equal(ratio.value, "0.9"); assert.equal(enabled.checked, true);
+  assert.match(page.message(form), /已载入最新设置/);
+  assert.ok(page.reads.includes("/admin/billing/plans?include_inactive=true"));
+  // An unknown failure keeps the exact payload and operation ID for the retry.
+  ratio.value = "0.80";
+  page.context.response = async () => { throw Object.assign(new Error("网关超时"), {status: 503}); };
+  await submit();
+  assert.match(page.message(form), /网关超时/);
+  ratio.value = "0.8";
+  page.run("let reauths = 0; reauthenticate = async () => { reauths++; state.recently_verified = true; };");
+  const saved = {official_discount: JSON.parse(discountView("0.8", 3))};
+  let attempts = 0;
+  page.context.response = async () => {
+    if (++attempts === 1) throw Object.assign(new Error("需要验证"), {status: 403, code: "recent_identity_verification_required"});
+    return saved;
+  };
+  page.run(`billingPlans = [initialPlan]; initialPlan.price_usd = "10";`);
+  await submit();
+  const bodies = page.writes.slice(1).map((write) => write.body);
+  assert.equal(bodies.length, 3);
+  assert.equal(new Set(bodies).size, 1);
+  assert.deepEqual(JSON.parse(bodies[0]), {enabled: true, ratio: "0.8", revision: 2, operation_id: JSON.parse(bodies[0]).operation_id});
+  assert.equal(page.run("reauths"), 1);
+  assert.equal(page.writes.every((write) => write.method === "PUT" && write.url === "/admin/billing/official-discount"), true);
+  assert.match(page.message(form), /已保存：官方套餐 8 折，从下一笔交易起生效。/);
+  assert.equal(page.node("official-discount-status").textContent, "已开启 · 官方 8 折");
+  assert.equal(page.run("officialDiscountRetry"), null);
+  assert.equal(cardFor(page, "plan-one").dataset.discount, "0.8");
+  assert.equal(page.node("promotion-banner").classList.contains("hidden"), false);
+  // A changed payload after success gets a fresh operation ID.
+  page.context.response = async () => ({official_discount: JSON.parse(discountView("0.7", 4))});
+  ratio.value = "0.7"; await submit();
+  assert.notEqual(JSON.parse(page.writes.at(-1).body).operation_id, JSON.parse(bodies[0]).operation_id);
+  assert.equal(JSON.parse(page.writes.at(-1).body).revision, 3);
+  // A member never renders or submits the Owner form.
+  page.run("state.user.role = 'member'"); await submit();
+  assert.equal(page.writes.length, 5);
 });
