@@ -69,6 +69,7 @@ function statusResponse(id, status) {
 function dashboard(accounts = [account()], extra = {}, provider = "codex") {
   const root = new TestElement();
   const nodes = new Map();
+  const monotonicClock = {now: 0};
   for (const id of ["upstream-account-list", "upstream-account-filter", "upstream-account-period",
     "upstream-allocation-period", "upstream-account-loading", "upstream-account-action-message", "upstream-account-refresh-message", "operation-status"]) {
     const node = new TestElement();
@@ -86,13 +87,13 @@ function dashboard(accounts = [account()], extra = {}, provider = "codex") {
   filter.append(submit);
   const context = vm.createContext({
     document: {getElementById: (id) => nodes.get(id), createElement: (tag) => new TestElement(tag), querySelectorAll: (selector) => root.querySelectorAll(selector)},
-    window: {clearTimeout, setTimeout}, location: {hash: provider === "antigravity" ? "#antigravity-accounts" : "#upstream-accounts"}, AbortController, URLSearchParams, DOMException, accounts, extra, provider,
+    window: {clearTimeout, setTimeout, performance: {now: () => monotonicClock.now}}, location: {hash: provider === "antigravity" ? "#antigravity-accounts" : "#upstream-accounts"}, AbortController, URLSearchParams, DOMException, accounts, extra, provider,
   });
   const source = readFileSync(path.join(__dirname, "../assets/app.js"), "utf8");
   vm.runInContext(source.slice(0, source.lastIndexOf("\nstart().catch")), context);
   const run = (source) => vm.runInContext(source, context);
   run('upstreamAccountProvider = provider; state = {user: {id: "owner-1", role: "owner"}, recently_verified: true}; renderUpstreamAccounts({accounts, ...extra}, new URLSearchParams("all=true"));');
-  return {context, run, node: (id) => nodes.get(id), cards: () => root.querySelectorAll(".upstream-account-card[data-account-id]"),
+  return {context, run, monotonicClock, node: (id) => nodes.get(id), cards: () => root.querySelectorAll(".upstream-account-card[data-account-id]"),
     button: (index = 0) => root.querySelectorAll(".upstream-account-status-button")[index],
     badge: (index = 0) => root.querySelectorAll(".upstream-account-status")[index],
     weightInput: (index = 0) => root.querySelectorAll(".upstream-allocation-input")[index],
@@ -500,7 +501,7 @@ test("concurrency snapshots distinguish explicit zero, missing, malformed, and e
   const ui = dashboard([account(), account("account-2")]);
   const input = ui.weightInput();
   input.value = "37";
-  ui.run('upstreamConcurrencySnapshot = {sampled_at: new Date().toISOString(), accounts: [{id: "account-1", active_requests: 0}]}; renderUpstreamConcurrency();');
+  ui.run('upstreamConcurrencySnapshot = {sampled_at: new Date().toISOString(), accounts: [{id: "account-1", active_requests: 0}]}; upstreamConcurrencyReceivedAt = window.performance.now(); renderUpstreamConcurrency();');
   assert.equal(ui.cards()[0].querySelector(".upstream-concurrency-count").textContent, "0");
   assert.equal(ui.cards()[1].querySelector(".upstream-concurrency-count").textContent, "暂不可用");
   assert.equal(ui.weightInput(), input);
@@ -510,7 +511,23 @@ test("concurrency snapshots distinguish explicit zero, missing, malformed, and e
     ui.run('upstreamConcurrencySnapshot.accounts[0].active_requests = value; renderUpstreamConcurrency();');
     assert.equal(ui.cards()[0].querySelector(".upstream-concurrency-count").textContent, "暂不可用");
   }
-  ui.run('upstreamConcurrencySnapshot = {sampled_at: new Date(Date.now() - 16000).toISOString(), accounts: [{id:"account-1",active_requests:2}]}; renderUpstreamConcurrency();');
+  ui.run('upstreamConcurrencySnapshot = {sampled_at: new Date().toISOString(), accounts: [{id:"account-1",active_requests:2}]}; upstreamConcurrencyReceivedAt = window.performance.now() - 16000; renderUpstreamConcurrency();');
+  assert.equal(ui.cards()[0].querySelector(".upstream-concurrency-count").textContent, "暂不可用");
+});
+
+test("fresh concurrency snapshots use receipt time when the server clock is ahead", async () => {
+  const ui = dashboard();
+  ui.api(async () => ({sampled_at: new Date(Date.now() + 30000).toISOString(), accounts: [{id: "account-1", active_requests: 4}]}));
+  ui.run("startUpstreamConcurrency();");
+  await new Promise(setImmediate);
+  assert.equal(ui.cards()[0].querySelector(".upstream-concurrency-count").textContent, "4");
+
+  ui.monotonicClock.now = 14999;
+  ui.run("renderUpstreamConcurrency();");
+  assert.equal(ui.cards()[0].querySelector(".upstream-concurrency-count").textContent, "4");
+
+  ui.monotonicClock.now = 15000;
+  ui.run("renderUpstreamConcurrency(); stopUpstreamConcurrency();");
   assert.equal(ui.cards()[0].querySelector(".upstream-concurrency-count").textContent, "暂不可用");
 });
 

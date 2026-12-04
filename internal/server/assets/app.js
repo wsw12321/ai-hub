@@ -225,6 +225,7 @@ let upstreamConcurrencyController = null;
 let upstreamConcurrencyGeneration = 0;
 let upstreamConcurrencyPolling = false;
 let upstreamConcurrencySnapshot = null;
+let upstreamConcurrencyReceivedAt = null;
 let informationSequence = 0;
 let informationOverviewSequence = 0;
 let informationUsersSequence = 0;
@@ -10030,8 +10031,9 @@ function startMonitoring() {
 function renderUpstreamConcurrency() {
   const snapshot = upstreamConcurrencySnapshot;
   const sampled = Date.parse(snapshot?.sampled_at || "");
-  const age = Date.now() - sampled;
-  const valid = Number.isFinite(sampled) && age >= -5000 && age < 15000;
+  const receivedAt = upstreamConcurrencyReceivedAt;
+  const age = receivedAt == null ? Number.POSITIVE_INFINITY : window.performance.now() - receivedAt;
+  const valid = Number.isFinite(sampled) && Number.isFinite(age) && age >= 0 && age < 15000;
   const accounts = new Map();
   if (valid && Array.isArray(snapshot.accounts)) {
     for (const account of snapshot.accounts) {
@@ -10061,6 +10063,7 @@ function stopUpstreamConcurrency() {
   upstreamConcurrencyController?.abort();
   upstreamConcurrencyController = null;
   upstreamConcurrencySnapshot = null;
+  upstreamConcurrencyReceivedAt = null;
   renderUpstreamConcurrency();
 }
 
@@ -10076,14 +10079,18 @@ function startUpstreamConcurrency() {
       const result = await api(upstreamAccountAPI("/admin/upstream-accounts/concurrency"), {signal: upstreamConcurrencyController.signal}, current);
       if (!current()) return;
       upstreamConcurrencySnapshot = result;
+      upstreamConcurrencyReceivedAt = window.performance.now();
       window.clearTimeout(upstreamConcurrencyStaleTimer);
-      const remaining = 15000 - (Date.now() - Date.parse(result?.sampled_at || ""));
+      const remaining = 15000 - (window.performance.now() - upstreamConcurrencyReceivedAt);
       if (Number.isFinite(remaining) && remaining > 0) {
         upstreamConcurrencyStaleTimer = window.setTimeout(() => { if (current()) renderUpstreamConcurrency(); }, remaining);
       }
     } catch (_) {
       if (!current()) return;
       upstreamConcurrencySnapshot = null;
+      upstreamConcurrencyReceivedAt = null;
+      window.clearTimeout(upstreamConcurrencyStaleTimer);
+      upstreamConcurrencyStaleTimer = 0;
     } finally {
       if (current()) {
         renderUpstreamConcurrency();
