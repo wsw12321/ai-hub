@@ -65,11 +65,12 @@ RUN printf '%s  internal/registry/models/models.json\n' \
 
 # Security dependency floors, as ordinary module upgrades. A module upstream
 # already requires at or above its floor is left alone: go get with an older
-# version would downgrade it. DTLS v3.1.13 fixes CVE-2026-135388.
+# version would downgrade it. DTLS v3.1.14 fixes CVE-2026-135388,
+# CVE-2026-135389 and CVE-2026-135390.
 RUN set -eu; \
     for pin in \
         github.com/klauspost/compress@v1.18.7 \
-        github.com/pion/dtls/v3@v3.1.13 \
+        github.com/pion/dtls/v3@v3.1.14 \
         golang.org/x/crypto@v0.58.0 \
         golang.org/x/net@v0.62.0; do \
         module=${pin%@*}; floor=${pin#*@}; \

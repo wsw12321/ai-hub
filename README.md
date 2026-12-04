@@ -154,6 +154,7 @@ Gateway key，重复或多来源凭据拒绝。它们共用现有权限、配额
 | `413 request_too_large` | 请求超过 64 MiB |
 | `426 responses_websocket_unsupported` | WebSocket 不受支持，客户端应改用 HTTPS/SSE |
 | `429` | RPM、并发、每日请求或 USD 额度不足 |
+| `503 request_spool_busy` | 网关同时持有的请求体已达上限，按 `Retry-After` 稍后重试 |
 | `503 upstream_reauthentication_required` | 对应 Plus/Pro OAuth 账号需要重新登录 |
 | `502/504` | 清洗后的上游网络、协议或超时错误 |
 
@@ -169,6 +170,15 @@ lease，客户端断开会取消上游请求并释放租约，异常退出的遗
 | 每个 Key | 30 | 16 | 10,000 |
 | 每个用户聚合 | 60 | 16 | 20,000 |
 | 所有 Plus/Pro 上游共享的网关全局 | — | 32 | — |
+
+生成请求的请求体先写入 Gateway 私有的 `/tmp` tmpfs，用于扫描顶层 `model` 和重试。
+同时持有的请求体数由 `GATEWAY_REQUEST_SPOOL_LIMIT` 限制（默认 4，范围 1–64），已满时
+直接返回 `503 request_spool_busy`，不排队。名额从开始接收请求体时占用，请求体发给上游
+后释放；混合路由（直连供应商与官方账号）可能换号重试，在请求体已发出且开始向客户端返回
+响应后释放。因此流式响应期间不再占用名额。Gemini 原生接口（`/v1beta/models/*`）的请求体
+留在内存中，名额保持到请求结束。每个请求体最多 64 MiB，调高上限时须同时把
+`GATEWAY_TMPFS_SIZE_MB` 调到至少 `(GATEWAY_REQUEST_SPOOL_LIMIT + 1) × 64`（默认 320），
+`validate-compose.sh` 会检查。
 
 Token 总量按 input + output 结算；cached input、cache write 和 reasoning 是细分
 指标，不重复计入总量。管理界面可按时间、用户、设备、Key、项目、模型和状态

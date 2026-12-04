@@ -245,7 +245,9 @@ Gateway 和 sidecar 使用 UID 10001；两者使用私有部署组、
 以非 root、只读根文件系统和 drop-all capabilities 运行。Sidecar 只有 OAuth
 volume、两个小型 `noexec` tmpfs 和加载插件所需的可执行 tmpfs 可写，OAuth 文件 umask
 是 077。Gateway 只有私有 `/tmp` tmpfs
-可写，并以 4 个并发槽限制完整请求体的转发前扫描文件。Caddy 仅保留绑定内部
+可写，并以 `GATEWAY_REQUEST_SPOOL_LIMIT` 个并发槽（默认 4）限制完整请求体的转发前
+扫描文件；tmpfs 大小须容纳每个槽一个 64 MiB 请求体再加一个余量，`validate-compose.sh`
+检查二者一致。Caddy 仅保留绑定内部
 低端口所需的 `NET_BIND_SERVICE`。PostgreSQL 和 Squid 保留各自官方镜像启动
 所需权限，但没有公网端口，且位于最小网络集合中。
 

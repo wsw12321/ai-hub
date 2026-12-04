@@ -683,16 +683,24 @@ if cmp -s "$secret_dir/sidecar_api_key" "$secret_dir/cpa_management_key"; then
     fail 'CPA execution and management must use distinct internal secrets'
 fi
 
-# prepareModelBody admits at most four simultaneous 64 MiB request files.
-# Require a private, non-executable 320 MiB tmpfs: four full spools plus one
-# body-sized margin for filesystem accounting and cleanup overlap.
+# prepareModelBody admits at most GATEWAY_REQUEST_SPOOL_LIMIT (1-64, default
+# four) simultaneous 64 MiB request files. Require a private, non-executable
+# tmpfs that holds that many full spools plus one body-sized margin for
+# filesystem accounting and cleanup overlap: 320 MiB for the default.
 jq -e '
   .services.gateway.environment.GATEWAY_BODY_LIMIT_BYTES == "67108864" and
-  .services.gateway.tmpfs == [
-    "/tmp:rw,noexec,nosuid,nodev,size=320m,mode=0700,uid=10001,gid=10001"
-  ]
+  (.services.gateway.environment.GATEWAY_REQUEST_SPOOL_LIMIT | test("^[1-9][0-9]?$")) and
+  (.services.gateway.environment.GATEWAY_REQUEST_SPOOL_LIMIT | tonumber) <= 64
 ' "$tmp" >/dev/null || \
-    fail 'Gateway must use the reviewed 64 MiB body limit and secure 320 MiB /tmp tmpfs'
+    fail 'Gateway must use the reviewed 64 MiB body limit and a GATEWAY_REQUEST_SPOOL_LIMIT from 1 to 64'
+jq -e '
+  (.services.gateway.environment.GATEWAY_REQUEST_SPOOL_LIMIT | tonumber) as $spools |
+  (.services.gateway.tmpfs | length) == 1 and
+  (.services.gateway.tmpfs[0] |
+    capture("^/tmp:rw,noexec,nosuid,nodev,size=(?<mb>[1-9][0-9]{0,5})m,mode=0700,uid=10001,gid=10001$") |
+    .mb | tonumber) >= ($spools + 1) * 64
+' "$tmp" >/dev/null || \
+    fail 'Gateway /tmp must be a secure tmpfs of at least (GATEWAY_REQUEST_SPOOL_LIMIT + 1) * 64 MiB: set GATEWAY_TMPFS_SIZE_MB'
 
 secret_gid=$(jq -r '.services.gateway.user | split(":")[1]' "$tmp")
 test "$(jq -r '.services.cloudflared.user | split(":")[1]' "$tmp")" = "$secret_gid" || \

@@ -118,7 +118,7 @@ func New(cfg config.Config, repository *store.Store, logger *slog.Logger) (*Serv
 		modelAccessRepo:         repository,
 		modelIdentificationRepo: repository,
 		browserHandoffRepo:      repository,
-		spoolSlots:              make(chan struct{}, maxConcurrentRequestSpools),
+		spoolSlots:              make(chan struct{}, requestSpoolLimit(cfg)),
 		activeAttributions:      make(map[string]activeRequestAttribution),
 		activeConversations:     make(map[string]activeRequestConversation),
 	}

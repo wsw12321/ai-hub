@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wsw/codex-gateway/internal/config"
 	gatewayproxy "github.com/wsw/codex-gateway/internal/proxy"
 )
 
@@ -108,7 +109,7 @@ func TestPrepareModelBodyRejectsLateDuplicateRouting(t *testing.T) {
 				t.Fatalf("body=%v error=%v", body, err)
 			}
 			// Malformed bodies must release their spool slot on every error path.
-			for index := 0; index < maxConcurrentRequestSpools+1; index++ {
+			for index := 0; index < config.DefaultRequestSpoolLimit+1; index++ {
 				valid := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{"model":"gpt-5.6-sol"}`))
 				_, replay, err := server.prepareModelBody(httptest.NewRecorder(), valid, 1024)
 				if err != nil {
@@ -124,8 +125,8 @@ func TestPrepareModelBodyRejectsLateDuplicateRouting(t *testing.T) {
 
 func TestRequestBodySpoolConcurrencyIsBounded(t *testing.T) {
 	server := &Server{}
-	bodies := make([]*countingBody, 0, maxConcurrentRequestSpools)
-	for index := 0; index < maxConcurrentRequestSpools; index++ {
+	bodies := make([]*countingBody, 0, config.DefaultRequestSpoolLimit)
+	for index := 0; index < config.DefaultRequestSpoolLimit; index++ {
 		request := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{"model":"gpt-5.6-sol"}`))
 		_, body, err := server.prepareModelBody(httptest.NewRecorder(), request, 1024)
 		if err != nil {
@@ -155,6 +156,29 @@ func TestRequestBodySpoolConcurrencyIsBounded(t *testing.T) {
 	}
 }
 
+func TestRequestBodySpoolConcurrencyFollowsConfiguration(t *testing.T) {
+	server := &Server{config: config.Config{RequestSpoolLimit: 2}}
+	var bodies []*countingBody
+	for index := 0; index < 3; index++ {
+		request := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{"model":"gpt-5.6-sol"}`))
+		_, body, err := server.prepareModelBody(httptest.NewRecorder(), request, 1024)
+		if index < 2 && err != nil {
+			t.Fatalf("spool %d: %v", index, err)
+		}
+		if index == 2 && !errors.Is(err, errRequestBodySpoolBusy) {
+			t.Fatalf("third concurrent spool error = %v", err)
+		}
+		if body != nil {
+			bodies = append(bodies, body)
+		}
+	}
+	for _, body := range bodies {
+		if err := body.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestPrepareModelBodyReleasesSlotAfterStreamingLimitError(t *testing.T) {
 	server := &Server{}
 	request := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{"model":"gpt-5.6-sol","input":"too large"}`))
@@ -164,7 +188,7 @@ func TestPrepareModelBodyReleasesSlotAfterStreamingLimitError(t *testing.T) {
 	if !errors.As(err, &maxBytes) || body != nil {
 		t.Fatalf("body=%v error=%v", body, err)
 	}
-	for index := 0; index < maxConcurrentRequestSpools+1; index++ {
+	for index := 0; index < config.DefaultRequestSpoolLimit+1; index++ {
 		valid := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{"model":"gpt-5.6-sol"}`))
 		_, replay, err := server.prepareModelBody(httptest.NewRecorder(), valid, 1024)
 		if err != nil {
