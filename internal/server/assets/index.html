@@ -218,6 +218,7 @@
         </header>
 
         <div id="content" tabindex="-1">
+          <div id="promotion-banner" class="promotion-banner hidden" role="region" aria-label="优惠信息"></div>
           <p id="webauthn-warning" class="callout hidden" role="alert"></p>
           <section class="view" data-section="overview" aria-labelledby="overview-title">
             <h2 id="overview-title" class="sr-only">概览</h2>
@@ -660,6 +661,16 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
 
           <section class="view hidden" data-section="plans" aria-labelledby="plans-title">
             <div class="section-head"><div><h2 id="plans-title">套餐</h2><p class="page-slogan" data-page-role="buyer">一处接入，百家模型</p><p>选购独立订阅。已有订阅可在额度与订阅页面续费。</p></div><a href="#billing" class="button secondary">额度与订阅</a></div>
+            <article id="official-discount-panel" class="panel official-discount-panel owner-only hidden" aria-labelledby="official-discount-title">
+              <div class="panel-heading"><div><h3 id="official-discount-title">官方折扣</h3><p>只作用于官方套餐的购买和续费，成员套餐按原价；从下一笔交易起生效，已完成的交易不变。</p></div><span id="official-discount-status" class="status-badge" data-status="idle">未加载</span></div>
+              <form id="official-discount-form" class="official-discount-form" autocomplete="off">
+                <label class="check-label official-discount-toggle"><input name="enabled" type="checkbox"><span>开启官方折扣</span></label>
+                <label class="official-discount-ratio">折扣比<input name="ratio" type="text" inputmode="decimal" placeholder="0.8" maxlength="8" spellcheck="false" aria-describedby="official-discount-preview"></label>
+                <p id="official-discount-preview" class="official-discount-preview" aria-live="polite"></p>
+                <div class="actions"><button id="official-discount-save" type="submit" disabled>保存折扣</button></div>
+                <p id="official-discount-message" class="form-message hidden" role="status" aria-live="polite"></p>
+              </form>
+            </article>
             <article id="billing-plans-panel" class="panel billing-plans-panel" aria-labelledby="billing-plans-title">
               <div class="panel-heading"><div><h3 id="billing-plans-title">套餐目录</h3><p>使用现金余额购买。周期为日／周／月或自定义 1–3650 天，每周期额度不结转。购买始终新增独立订阅。</p></div><div class="actions"><button id="billing-plans-refresh" type="button" class="secondary">刷新套餐</button><button id="billing-plan-create" type="button" class="owner-only hidden">创建套餐</button></div></div>
               <p id="billing-plan-message" class="form-message hidden" role="status" aria-live="polite"></p>

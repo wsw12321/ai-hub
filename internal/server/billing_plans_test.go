@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -294,8 +295,9 @@ func TestBillingPlanTransactionsUseOnlySessionIdentityAndReturnExactSnapshot(t *
 			s, _ := newBillingSourceTestServer(t, role, &now)
 			repo := &billingPlanTestRepository{transaction: store.BillingPlanTransaction{
 				Plan:        store.BillingPlan{ID: "plan-1", PriceUSD: "1.234567000000", Version: 2},
-				PeriodCount: 3, TotalUSD: "3.703701000000", BalanceUSD: "9.123456789012",
+				PeriodCount: 3, TotalUSD: "3.148145850000", BalanceUSD: "9.123456789012",
 				Subscription: store.BillingSubscriptionState{Tier: "day", PeriodCount: 102, CurrentPeriodNumber: 98, ConfigVersion: 8},
+				Discount:     &store.PlanDiscountApplied{Ratio: "0.85", Revision: 4, UnitPriceUSD: "1.049381950000", ListTotalUSD: "3.703701000000"},
 			}}
 			s.billingPlanRepo = repo
 			path, body := "/admin/billing/me/subscriptions/550e8400-e29b-41d4-a716-446655440001/renewals", planTestRenewal
@@ -343,6 +345,8 @@ func TestBillingPlanTransactionsDoNotAcknowledgeFailedWrites(t *testing.T) {
 		{&store.InsufficientFundsError{}, 400, "insufficient_balance"},
 		{store.ErrConflict, 409, "billing_operation_conflict"},
 		{store.ErrBillingPlanChanged, 409, "billing_plan_changed"},
+		{store.ErrOfficialDiscountChanged, 409, "official_discount_changed"},
+		{fmt.Errorf("purchase: %w", store.ErrOfficialDiscountChanged), 409, "official_discount_changed"},
 		{store.ErrBillingOperationCleaned, 409, "billing_operation_cleaned"},
 		{store.ErrInvalid, 400, "invalid_billing_operation"},
 		{errors.New("database unavailable"), 500, "internal_error"},
@@ -380,5 +384,69 @@ func TestBillingPurchaseRejectsRetiredSubscriptionVersion(t *testing.T) {
 	w := httptest.NewRecorder()
 	if _, ok := (&Server{}).decodeBillingPlanTransaction(w, billingPlanTestRequest(http.MethodPost, "/", body), true); ok || w.Code != 400 {
 		t.Fatalf("retired replacement version accepted: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestBillingPlanTransactionsPassConfirmedDiscountRatio(t *testing.T) {
+	for _, purchasing := range []bool{true, false} {
+		path, body := "/admin/billing/me/subscriptions/550e8400-e29b-41d4-a716-446655440001/renewals", planTestRenewal
+		if purchasing {
+			path, body = "/admin/billing/me/purchases", planTestPurchase
+		}
+		for _, test := range []struct{ field, want string }{
+			{"", ""},
+			{`,"discount_ratio":"0.80"`, "0.8"},
+			{`,"discount_ratio":"1"`, "1"},
+			{`,"discount_ratio":"1.000000"`, "1"},
+			{`,"discount_ratio":"0.000001"`, "0.000001"},
+		} {
+			t.Run(path+test.field, func(t *testing.T) {
+				now := time.Now()
+				s, _ := newBillingSourceTestServer(t, store.UserRoleMember, &now)
+				repo := &billingPlanTestRepository{}
+				s.billingPlanRepo = repo
+				r := billingPlanTestRequest(http.MethodPost, path, strings.TrimSuffix(body, "}")+test.field+"}")
+				addBillingSourceTestSession(t, r)
+				w := httptest.NewRecorder()
+				s.mux.ServeHTTP(w, r)
+				if w.Code != http.StatusOK {
+					t.Fatalf("status=%d body=%s", w.Code, w.Body)
+				}
+				got := ""
+				if purchasing && len(repo.purchases) == 1 {
+					got = repo.purchases[0].DiscountRatio
+				} else if !purchasing && len(repo.renewals) == 1 {
+					got = repo.renewals[0].DiscountRatio
+				} else {
+					t.Fatalf("calls: %+v %+v", repo.purchases, repo.renewals)
+				}
+				if got != test.want {
+					t.Fatalf("discount ratio = %q, want %q", got, test.want)
+				}
+			})
+		}
+		for _, test := range []struct{ field, code string }{
+			{`"discount_ratio":0.8`, "invalid_json"},
+			{`"discount_ratio":1`, "invalid_json"},
+			{`"discount_ratio":null`, "invalid_json"},
+			{`"discount_ratio":true`, "invalid_json"},
+			{`"discount_ratio":"0"`, "invalid_billing_operation"},
+			{`"discount_ratio":"1.5"`, "invalid_billing_operation"},
+			{`"discount_ratio":"1.000001"`, "invalid_billing_operation"},
+			{`"discount_ratio":"0.1234567"`, "invalid_billing_operation"},
+			{`"discount_ratio":"-0.5"`, "invalid_billing_operation"},
+			{`"discount_ratio":" 0.5"`, "invalid_billing_operation"},
+			{`"discount_ratio":""`, "invalid_billing_operation"},
+			{`"discount_ratio":"abc"`, "invalid_billing_operation"},
+			{`"discount_ratio":"0.8","discount_ratio":"0.8"`, "invalid_json"},
+		} {
+			t.Run(path+test.field, func(t *testing.T) {
+				w := httptest.NewRecorder()
+				r := billingPlanTestRequest(http.MethodPost, "/", strings.TrimSuffix(body, "}")+","+test.field+"}")
+				if _, ok := (&Server{}).decodeBillingPlanTransaction(w, r, purchasing); ok || w.Code != 400 || !strings.Contains(w.Body.String(), test.code) {
+					t.Fatalf("invalid discount ratio accepted: %d %s", w.Code, w.Body)
+				}
+			})
+		}
 	}
 }

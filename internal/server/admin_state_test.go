@@ -63,8 +63,10 @@ func TestAdminStateDTOFieldWhitelist(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertJSONKeys(t, document,
-		"api_keys", "browser_client_enabled", "devices", "external_identity", "login_methods", "marketplace", "passkeys", "projects", "recent_verification_expires_at", "recently_verified", "user",
+		"api_keys", "browser_client_enabled", "devices", "external_identity", "login_methods", "marketplace", "passkeys", "projects", "promotions", "recent_verification_expires_at", "recently_verified", "user",
 	)
+	// Promotions are filled in by the handler; unread promotions stay empty.
+	assertJSONKeys(t, document["promotions"].(map[string]any))
 	assertJSONKeys(t, document["login_methods"].(map[string]any), "passkey", "password", "oidc")
 	assertJSONKeys(t, document["user"].(map[string]any), "display_name", "id", "role", "username")
 	assertJSONKeys(t, document["devices"].([]any)[0].(map[string]any), "created_at", "id", "last_seen_at", "name", "status")

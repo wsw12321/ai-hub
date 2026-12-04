@@ -704,18 +704,25 @@ Owner 可在“额度与订阅”搜索并勾选用户，预览名单与参数�
 
 | 接口 | 用途 |
 | --- | --- |
-| `GET /admin/billing/plans` | 查询上架套餐；Owner 可用 `include_inactive=true` 包含下架套餐 |
+| `GET /admin/billing/plans` | 查询上架套餐及可读取的 `official_discount`；Owner 可用 `include_inactive=true` 包含下架套餐 |
 | `POST /admin/billing/plans` | Owner 创建套餐 |
 | `PUT /admin/billing/plans/{plan_id}` | Owner 编辑／上下架，携带 `version` |
 | `DELETE /admin/billing/plans/{plan_id}` | Owner 逻辑删除并解除绑定，携带 `version` |
 | `POST /admin/billing/users/{user_id}/subscriptions` | Owner 新增独立订阅 |
 | `PUT/DELETE /admin/billing/users/{user_id}/subscriptions/{subscription_id}` | Owner 重开／停用指定订阅 |
-| `POST /admin/billing/me/purchases` | 本人购买，提交 `plan_id`、`plan_version`、`period_count` |
-| `POST /admin/billing/me/subscriptions/{subscription_id}/renewals` | 本人追加权益，提交 `plan_version`、`subscription_config_version`、`period_count` |
+| `POST /admin/billing/me/purchases` | 本人购买，提交 `plan_id`、`plan_version`、`period_count`，可选 `discount_ratio` |
+| `POST /admin/billing/me/subscriptions/{subscription_id}/renewals` | 本人追加权益，提交 `plan_version`、`subscription_config_version`、`period_count`，可选 `discount_ratio` |
+| `PUT /admin/billing/official-discount` | Owner 设置官方折扣，提交 `enabled`、`ratio`、`revision`、`operation_id` |
 
 账务写入携带 `operation_id` 和 `reason`，金额用十进制字符串。购买不接受旧订阅配置
 版本或覆盖参数。套餐或订阅配置版本改变时返回冲突，必须刷新报价并重新确认。响应
 不确定时只重试原正文和操作 ID；整页刷新丢失待确认状态后先核对流水，再发起新操作。
+
+官方折扣开启且折扣比小于 1 时，官方套餐的购买和续费按折后单价（单价 × 折扣比，四舍五入
+至 12 位小数）乘以期数扣款，成员套餐按原价。`discount_ratio` 是用户确认时看到的有效折扣比，
+省略按 `1` 处理；与当前折扣不一致时返回 `409 official_discount_changed`，需刷新后重新确认。
+打折成交的响应和流水快照带 `discount`。Owner 修改折扣须近期身份验证，版本过期返回
+`409 official_discount_conflict`。见[官方折扣验证记录](official-discount-validation.md)。
 
 模型选择器统一支持 GPT、Gemini、Claude 分组、搜索、品牌／全部选择、清空和部分
 选中状态。订阅、套餐、批量订阅、现金和群组的选择器在每个分组另有“全系”选项。

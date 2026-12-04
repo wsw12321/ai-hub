@@ -176,6 +176,7 @@ Current migrations:
 - `internal/store/migrations/0058_credential_registration_result.sql` adds `egress_registrations.already_present` so a replay returns the original ownership claim result.
 - `internal/store/migrations/0058_egress_domain_allowlist.sql` adds `egress_allowed_domains`, the Owner-managed host names (exact or `*.` subdomain wildcard, every port) that member egress servers may use instead of a public IPv4 literal.
 - `internal/store/migrations/0059_billing_channels.sql` seeds the default billing channel with all three model families enabled at `1.0×` and binds existing official plans to it. Member plans retain a null channel. Existing reservations start with an empty channel snapshot and settle at their original rate.
+- `internal/store/migrations/0060_official_discount.sql` adds the singleton `official_discount_settings` row (disabled, ratio `1`, revision 1). The Owner's ratio (`0 < ratio ≤ 1`, at most six decimals) discounts only official plan purchases and renewals while enabled and below 1; member plans and historical ledger rows are unchanged. It also allows the global `official_discount` billing operation and ledger entry type.
 
 Run migrations through `store.Migrate`; do not execute copied, out-of-band SQL.
 The runner verifies the SHA-256 checksum of every migration that has already
