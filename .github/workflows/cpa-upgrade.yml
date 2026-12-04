@@ -1,0 +1,137 @@
+name: cpa-upgrade
+
+# Proposes a CLIProxyAPI upgrade once a day; it never merges one.
+#
+# The job below holds write permissions, so it only rewrites pins and reads
+# upstream source (scripts/cpa-upgrade.py); it never compiles or runs upstream
+# code. The ordinary ci workflow then tests the proposal branch with its own
+# read-only token: the image build applies the residual patch and runs CPA's
+# plugin host tests, the plugin's unit tests and its end-to-end suite against
+# the new binary. CI is dispatched explicitly because pull requests opened with
+# GITHUB_TOKEN do not start pull_request workflows. Dispatched runs are not on
+# main, so ci never publishes images for them.
+
+on:
+  schedule:
+    # 21:27 UTC, 05:27 the next morning in Beijing (cron is always UTC). Kept
+    # off the hour: GitHub delays or drops many scheduled runs at :00.
+    - cron: '27 21 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'CPA tag such as v8.1.14; empty means the newest release of the locked major version'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cpa-upgrade
+  cancel-in-progress: false
+
+jobs:
+  propose:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write        # push automation/cpa-<tag>
+      pull-requests: write   # open the proposal, close superseded ones
+      actions: write         # dispatch ci.yml on the proposal branch
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Read locked Go toolchain
+        shell: bash
+        run: |
+          set -eu
+          go_version=$(sed -n 's/^toolchain go//p' go.mod)
+          test -n "$go_version"
+          printf 'GO_VERSION=%s\n' "$go_version" >> "$GITHUB_ENV"
+      - name: Install locked Go toolchain
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Rewrite CPA pins
+        id: bump
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: python3 scripts/cpa-upgrade.py --tag "$REQUESTED_TAG" --report "$RUNNER_TEMP/cpa-upgrade.md"
+      - name: Report current version
+        if: steps.bump.outputs.updated != 'true'
+        shell: bash
+        env:
+          PREVIOUS: ${{ steps.bump.outputs.previous }}
+        run: printf 'CPA 已是锁定主版本内的最新版本：`%s`。\n' "$PREVIOUS" >> "$GITHUB_STEP_SUMMARY"
+      # A failure here still yields a proposal: the pull request is where the
+      # failure gets fixed. The report says so.
+      - name: Check deployment consistency
+        id: consistency
+        if: steps.bump.outputs.updated == 'true'
+        continue-on-error: true
+        run: python3 -m unittest scripts.tests.test_cpa_plugin_deploy
+      - name: Publish proposal and start CI
+        if: steps.bump.outputs.updated == 'true'
+        shell: bash
+        env:
+          TAG: ${{ steps.bump.outputs.tag }}
+          PREVIOUS: ${{ steps.bump.outputs.previous }}
+          COMMIT: ${{ steps.bump.outputs.commit }}
+          BRANCH: ${{ steps.bump.outputs.branch }}
+          CONSISTENCY: ${{ steps.consistency.outcome }}
+        run: |
+          set -euo pipefail
+          report=$RUNNER_TEMP/cpa-upgrade.md
+          if [ "$CONSISTENCY" != success ]; then
+            printf '\n> [!WARNING]\n> 改写后 `python3 -m unittest scripts.tests.test_cpa_plugin_deploy` 失败，见 cpa-upgrade workflow 的日志。\n' >> "$report"
+          fi
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
+
+          # One proposal per tag. A closed proposal is a decision: do not reopen it.
+          existing=$(gh pr list --head "$BRANCH" --state all --json url --jq '.[0].url // ""')
+          if [ -n "$existing" ]; then
+            printf '\n已有提案：%s\n' "$existing" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          title="Upgrade CPA to $TAG"
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null; then
+            # An earlier run pushed the branch but could not open the pull request.
+            printf '%s already exists; opening the pull request from it\n' "$BRANCH"
+          else
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git switch --quiet --create "$BRANCH"
+            git add --update
+            git commit --quiet --message "$title" \
+              --message "Rewrite every CLIProxyAPI pin from $PREVIOUS to $TAG ($COMMIT) with scripts/cpa-upgrade.py."
+            git push --quiet origin "HEAD:refs/heads/$BRANCH"
+            gh workflow run ci.yml --ref "$BRANCH"
+          fi
+
+          if ! url=$(gh pr create --base main --head "$BRANCH" --title "$title" --body-file "$report"); then
+            printf '::error title=CPA upgrade::%s was pushed and CI started, but the pull request could not be opened. Enable Settings > Actions > General > "Allow GitHub Actions to create and approve pull requests"; the next run opens it.\n' "$BRANCH"
+            exit 1
+          fi
+          printf '\n提案：%s\n' "$url" >> "$GITHUB_STEP_SUMMARY"
+
+          # Older proposals that nobody has added to are closed; one with a
+          # person's commits stays open and is pointed at the new one.
+          mapfile -t stale < <(gh pr list --state open --json number,headRefName \
+            --jq '.[] | select(.headRefName | startswith("automation/cpa-")) | "\(.number) \(.headRefName)"')
+          for entry in "${stale[@]}"; do
+            number=${entry%% *}
+            head=${entry#* }
+            test "$head" != "$BRANCH" || continue
+            authors=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number/commits?per_page=100" \
+              --jq '[.[] | .author.login // ""] | unique | join(",")')
+            if [ "$authors" = 'github-actions[bot]' ]; then
+              gh pr close "$number" --delete-branch --comment "已被 $TAG 的升级提案 $url 取代。"
+            else
+              gh pr comment "$number" --body "上游已有 $TAG，新的升级提案见 $url。本 PR 含人工提交，未自动关闭。"
+            fi
+          done

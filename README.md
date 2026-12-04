@@ -506,6 +506,9 @@ CI 检查通过后发布三个应用镜像，服务器按提交和 digest 拉取
 兼容层使用独立的 `CLIPROXY_RUNTIME_IMAGE` 锁定 Debian slim；Gateway 使用 `RUNTIME_IMAGE` 锁定 Alpine。
 此次版本升级的验证状态见 [v8.1.1 验证记录](docs/cpa-v8.1.1-validation.md)。生产切换及真实 OAuth 账号验收
 按[运维手册](docs/operations.md#cpa-插件镜像的升级与回退)执行。
+`cpa-upgrade` workflow 每天检查上游新版本，自动改写全部版本锁定点、在提案分支上运行完整 CI 并打开 PR，
+但从不自动合并，见[每日自动提案](docs/compatibility-upgrades.md#每日自动提案)与
+[验证记录](docs/cpa-upgrade-automation-validation.md)。
 
 部署运行**插件模式**：未修改的 CLIProxyAPI，Gateway 需要的账号分配、身份隔离、
 账号控制和账号独立出口由 `deploy/codex-compat/plugin/` 中的插件实现，源码改动只剩一个
