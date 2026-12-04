@@ -1,7 +1,9 @@
 package store
 
 import (
+	"errors"
 	"reflect"
+	"strconv"
 	"testing"
 )
 
@@ -93,5 +95,38 @@ func TestFundingRuleVersionAndLayerIDs(t *testing.T) {
 	}
 	if got := plan.allocationGroup(); got.GroupID != plan.subscriptionID || got.Tenant {
 		t.Fatalf("plan layer = %+v", got)
+	}
+}
+
+func TestForwardingFundingLayersCombineOnlyEquivalentSubscriptionPoolsOnOverflow(t *testing.T) {
+	layer := func(id, plan string, consent bool, accounts ...string) fundingLayer {
+		return fundingLayer{kind: FundingLayerSubscription, subscriptionID: id, planID: plan, thirdParty: consent, accountIDs: accounts}
+	}
+	first := layer("first", "plan", true, "a", "b")
+	foreignPlan := layer("other-plan", "another", true, "a", "b")
+	noConsent := layer("no-consent", "plan", false, "a", "b")
+	otherPool := layer("different-pool", "plan", true, "a")
+	self := fundingLayer{kind: FundingLayerSelf}
+	personal := fundingLayer{kind: FundingLayerPersonal}
+	input := []fundingLayer{self, first, foreignPlan, noConsent}
+	for len(input) < MaxFundingLayers-1 {
+		input = append(input, layer(strconv.Itoa(len(input)), "plan", true, "a", "b"))
+	}
+	input = append(input, otherPool)
+	unchanged, err := forwardingFundingLayers(input, 5)
+	if err != nil || !reflect.DeepEqual(unchanged, input) {
+		t.Fatalf("layers at wire limit changed: %v", err)
+	}
+	input = append(input, personal)
+	got, err := forwardingFundingLayers(input, 5)
+	want := []fundingLayer{self, first, foreignPlan, noConsent, otherPool, personal}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("forwarding layers: %+v, %v", got, err)
+	}
+	for i := range input {
+		input[i] = layer(strconv.Itoa(i), strconv.Itoa(i), true, "a", "b")
+	}
+	if _, err := forwardingFundingLayers(input, 5); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("distinct plan scopes exceeded the forwarding limit: %v", err)
 	}
 }

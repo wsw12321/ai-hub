@@ -16,7 +16,7 @@ const channel = {id: "default", name: "默认渠道", is_default: true, revision
   gpt: {enabled: true, multiplier: "1"}, gemini: {enabled: true, multiplier: "1"}, claude: {enabled: true, multiplier: "1"},
 }};
 const plans = [{id: "plan-one", name: "创作月卡", tier: "month", period_days: 31, price_usd: "20.000000000001", allowance_usd: "100", model_ids: ["family:claude", "family:gpt", "gemini-example"], min_period_count: 1, active: true, version: 4},
-  {id: "plan-custom", name: "十日体验", tier: "custom", period_days: 10, price_usd: "8", allowance_usd: "30", model_ids: ["gpt-example"], min_period_count: 1, active: true, version: 1}]
+  {id: "plan-custom", name: "十日自选金额", tier: "custom", period_days: 10, amount_tiers: [{threshold_usd: "10", multiplier: "1.5"}, {threshold_usd: "20", multiplier: "2"}], model_ids: ["gpt-example"], min_period_count: 1, active: true, version: 1}]
   .map((plan) => ({...plan, channel_id: channel.id, channel}));
 let subscriptions = [{id: "sub-one", name: "已购月卡", tier: "month", period_days: 31, model_ids: ["gpt-example"], priority: 1, charge_enabled: true, enabled: true, quota_usd: "80", remaining_usd: "61.25", period_count: 3, current_period_number: 1, period_started_at: "2099-01-01T00:00:00Z", period_ends_at: "2099-02-01T00:00:00Z", expires_at: "2099-04-04T00:00:00Z", plan: plans[0], can_renew: true, config_version: 8},
   {id: "sub-two", name: "团队月卡", tier: "month", period_days: 31, model_ids: ["family:claude", "gemini-example"], priority: 2, charge_enabled: false, enabled: true, quota_usd: "50", remaining_usd: "49.000000000001", period_count: 0, current_period_number: 1, period_started_at: "2099-01-01T00:00:00Z", period_ends_at: "2099-02-01T00:00:00Z", expires_at: null, plan: null, can_renew: false, config_version: 1},
@@ -73,14 +73,24 @@ async function main() {
         let result = committed.get(body.operation_id);
         if (!result) {
           const plan = plans.find((plan) => plan.id === body.plan_id) || plans[0];
-          const subscription = body.plan_id ? {...subscriptions[0], id: `bought-${committed.size}`, name: plan.name, plan} : subscriptions[0];
-          if (body.plan_id) subscriptions.push(subscription);
-          else {
+          let issued;
+          if (body.plan_id) {
+            // This fixture buys two copies of the 10-day plan at $20 per period.
+            issued = Array.from({length: body.quantity}, (_, index) => ({
+              ...subscriptions[0], id: `bought-${committed.size}-${index}`, name: plan.name, plan,
+              period_days: plan.period_days, period_count: body.period_count, quota_usd: "30", remaining_usd: "30",
+            }));
+            subscriptions.push(...issued);
+          } else {
+            const subscription = subscriptions[0];
+            issued = [subscription];
             const starts_at = subscription.expires_at;
             subscription.expires_at = new Date(new Date(starts_at).getTime() + plan.period_days * body.period_count * 86400000).toISOString();
             subscription.entitlements.push({starts_at, ends_at: subscription.expires_at, period_days: plan.period_days, allowance_usd: plan.allowance_usd, model_ids: plan.model_ids});
           }
-          result = {plan, subscription, total_usd: plan.price_usd, balance_usd: "100"}; committed.set(body.operation_id, result);
+          result = {plan, subscription: issued[0], subscriptions: issued, quantity: issued.length,
+            total_usd: body.plan_id ? "120" : plan.price_usd, balance_usd: "8"};
+          committed.set(body.operation_id, result);
         }
         if (loseResponse) { loseResponse = false; return route.abort("failed"); }
         return send(result);
@@ -121,7 +131,20 @@ async function main() {
     assert.equal(subscriptions[0].remaining_usd, "61.25");
     await page.evaluate(() => { location.hash = "plans"; }); await page.waitForSelector('[data-section="plans"]:visible'); await settled();
     await snapshot("plans-desktop");
-    await page.locator('[data-billing-buy="plan-one"]').click();
+    await page.locator('[data-billing-buy="plan-custom"]').click();
+    const purchase = page.locator("#billing-purchase-form");
+    await purchase.locator('[name="quantity"]').fill("2");
+    await purchase.locator('[name="period_count"]').fill("3");
+    await purchase.locator('[name="amount_usd"]').fill("20.01");
+    assert.match(await page.locator("#billing-purchase-summary").textContent(), /US\$40\.02/);
+    await purchase.locator('[name="amount_usd"]').fill("20");
+    const quote = await page.locator("#billing-purchase-summary").textContent();
+    assert.match(quote, /US\$120/);
+    assert.match(quote, /1\.5 = US\$30/);
+    assert.match(quote, /2 个独立订阅.*3 期/);
+    await page.setViewportSize({width: 390, height: 844});
+    await snapshot("custom-purchase-mobile");
+    await page.setViewportSize({width: 1440, height: 1080});
     assert.match(await page.locator("#billing-purchase-warning").textContent(), /新增独立订阅/);
     await page.locator('[name="confirmed"]').check(); loseResponse = true;
     await page.locator("#billing-purchase-submit").click(); await settled();
@@ -129,7 +152,10 @@ async function main() {
     const original = writes.at(-1).raw;
     await page.locator("#billing-purchase-submit").click(); await settled();
     assert.equal(writes.at(-1).raw, original); assert.equal(Object.hasOwn(writes.at(-1).body, "subscription_config_version"), false);
-    assert.equal(subscriptions.length, 5);
+    assert.equal(writes.at(-1).body.quantity, 2);
+    assert.equal(writes.at(-1).body.period_count, 3);
+    assert.equal(writes.at(-1).body.amount_usd, "20");
+    assert.equal(subscriptions.length, 6);
 
     // Catalog metadata, partial checkbox state, keyboard, search and exact ranges.
     await page.locator('[data-billing-plan-edit="plan-one"]').first().click();
@@ -150,9 +176,20 @@ async function main() {
     await page.locator('#billing-plan-form [name="period_days"]').fill("10");
     await page.locator('#billing-plan-form [name="reason"]').fill("调整后续售卖配置");
     await snapshot("plan-models-desktop");
+    await page.locator('#billing-plan-form [name="pricing_mode"]').selectOption("amount");
+    const tierRows = page.locator("#billing-plan-amount-tiers .billing-plan-tier-row");
+    await tierRows.first().getByLabel("金额大于（USD）").fill("10");
+    await tierRows.first().getByLabel("额度倍率").fill("1.5");
+    await page.getByRole("button", {name: "添加金额档位"}).click();
+    await tierRows.last().getByLabel("金额大于（USD）").fill("20");
+    await tierRows.last().getByLabel("额度倍率").fill("2");
+    await page.getByRole("button", {name: "添加金额档位"}).click();
+    await tierRows.last().getByRole("button", {name: "移除此金额档位"}).click();
     await page.locator("#billing-plan-submit").click(); await settled();
     assert.deepEqual(writes.at(-1).body.model_ids, ["family:claude", "gpt-example", "gemini-example"]); assert.equal(writes.at(-1).body.period_days, 10);
     assert.equal(writes.at(-1).body.channel_id, channel.id);
+    assert.deepEqual(writes.at(-1).body.amount_tiers, [{threshold_usd: "10", multiplier: "1.5"}, {threshold_usd: "20", multiplier: "2"}]);
+    assert.ok(!("price_usd" in writes.at(-1).body || "allowance_usd" in writes.at(-1).body));
 
     await page.evaluate(() => { location.hash = "billing"; }); await page.waitForSelector('[data-section="billing"]:visible');
     await page.locator("#billing-subscription-create").click(); await pickerReady("#billing-subscription-models");

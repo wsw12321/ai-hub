@@ -68,15 +68,15 @@ function dashboard(role = "member", sub = subscription) {
   const createForm = (id, names, dialogID) => {
     const form = node(id, "form"); form.elements = {};
     for (const name of names) {
-      const input = new Element(["active", "tier", "channel_id"].includes(name) ? "select" : "input");
+      const input = new Element(["active", "tier", "channel_id", "pricing_mode"].includes(name) ? "select" : "input");
       input.name = name; form.elements[name] = input; form.append(input);
     }
     const message = new Element("p"); message.className = "form-message"; form.append(message);
     if (dialogID) node(dialogID, "dialog").append(form);
     return form;
   };
-  const purchase = createForm("billing-purchase-form", ["period_count", "confirmed"], "billing-purchase-dialog");
-  const editor = createForm("billing-plan-form", ["name", "price_usd", "tier", "period_days", "allowance_usd", "min_period_count", "active", "reason", "channel_id"], "billing-plan-dialog");
+  const purchase = createForm("billing-purchase-form", ["quantity", "period_count", "amount_usd", "confirmed"], "billing-purchase-dialog");
+  const editor = createForm("billing-plan-form", ["name", "pricing_mode", "price_usd", "tier", "period_days", "allowance_usd", "min_period_count", "active", "reason", "channel_id"], "billing-plan-dialog");
   for (const tier of ["day", "week", "month"]) {
     const form = createForm(`billing-subscription-${tier}`, ["quota_usd", "period_count", "reason"]);
     form.className = "billing-subscription-form";
@@ -148,9 +148,76 @@ test("manual, same-plan and other-plan purchases create independent subscription
     assert.equal(page.writes.length, 0);
     page.confirm(); await page.run("submitBillingPurchase()");
     const body = JSON.parse(page.writes[0].body);
-    assert.deepEqual(body, {plan_id: plan.id, plan_version: 4, period_count: 2, operation_id: "operation-1"});
+    assert.deepEqual(body, {plan_id: plan.id, plan_version: 4, period_count: 2, quantity: 1, operation_id: "operation-1"});
     assert.equal(page.run("refreshes"), 1);
   }
+});
+
+test("two copies of a three-period fixed plan are quoted and submitted separately", async () => {
+  const page = dashboard();
+  page.open();
+  page.purchase.elements.quantity.value = "2";
+  page.purchase.elements.period_count.value = "3";
+  page.run("updateBillingPurchaseSummary()");
+  const summary = page.node("billing-purchase-summary").textContent;
+  assert.match(summary, /3 期 × 2 份 = US\$0\.600000000006/);
+  assert.match(summary, /2 个独立订阅.*共 3 期/);
+  page.confirm();
+  page.context.response = async () => ({plan, subscription, subscriptions: [subscription, {...subscription, id: "sub-two"}], total_usd: "0.600000000006", balance_usd: "90"});
+  await page.run("submitBillingPurchase()");
+  const {quantity, period_count, amount_usd} = JSON.parse(page.writes[0].body);
+  assert.equal(quantity, 2); assert.equal(period_count, 3); assert.equal(amount_usd, undefined);
+  assert.match(page.node("billing-plan-message").textContent, /已购买 2 个独立订阅/);
+});
+
+test("custom plan quota uses the highest strictly exceeded threshold per copy and period", async () => {
+  const page = dashboard();
+  page.run(`Object.assign(initialPlan, {tier: "custom", period_days: 10, amount_tiers: [
+    {threshold_usd: "20", multiplier: "2"}, {threshold_usd: "10", multiplier: "1.5"}]});
+    renderBillingPlans();`);
+  assert.match(page.node("billing-plans").textContent, /自选每期金额.*大于 US\$10\.00 为 1\.5 倍/);
+  page.open();
+  page.purchase.elements.quantity.value = "2";
+  page.purchase.elements.period_count.value = "3";
+  const amount = page.purchase.elements.amount_usd;
+  for (const [input, multiplier, allowance] of [
+    ["10", "1", "10.000000000000"], ["10.01", "1.5", "15.015000000000"],
+    ["20", "1.5", "30.000000000000"], ["20.000000000001", "2", "40.000000000002"],
+  ]) {
+    amount.value = input;
+    const quote = page.snapshot('billingPurchaseQuote(billingPurchaseDraft, byId("billing-purchase-form"))');
+    assert.equal(quote.multiplier, multiplier);
+    assert.equal(quote.allowance, allowance);
+  }
+  page.confirm();
+  for (const bad of ["", "0", "-1", "1e2", "1.0000000000001", "1000000000000000000", "999999999999999999"]) {
+    amount.value = bad;
+    await assert.rejects(page.run("submitBillingPurchase()"), /每份每期金额|超出支持范围/);
+  }
+  amount.value = "15.5";
+  page.purchase.elements.quantity.value = "0";
+  await assert.rejects(page.run("submitBillingPurchase()"), /购买数量/);
+  assert.equal(page.writes.length, 0);
+  page.purchase.elements.quantity.value = "2";
+  page.run("updateBillingPurchaseSummary()");
+  assert.match(page.node("billing-purchase-summary").textContent, /US\$93\.00.*US\$15\.50 × 1\.5 = US\$23\.25/);
+  page.context.response = async () => ({plan, subscription, subscriptions: [subscription, {...subscription, id: "sub-two"}], total_usd: "93", balance_usd: "7"});
+  await page.run("submitBillingPurchase()");
+  assert.deepEqual(JSON.parse(page.writes[0].body), {plan_id: plan.id, plan_version: 4, period_count: 3, quantity: 2, amount_usd: "15.5", operation_id: "operation-1"});
+});
+
+test("custom renewal quotes a new amount for the existing subscription", async () => {
+  const page = dashboard();
+  page.run('initialPlan.amount_tiers = [{threshold_usd: "0", multiplier: "1.5"}]; initialSub.plan = initialPlan;');
+  page.open("renewal");
+  assert.ok(page.node("billing-purchase-quantity").classList.contains("hidden"));
+  assert.ok(page.purchase.elements.amount_usd.required);
+  page.purchase.elements.amount_usd.value = "0.000000000001";
+  page.run("updateBillingPurchaseSummary()");
+  assert.match(page.node("billing-purchase-summary").textContent, /1\.5 = US\$0\.000000000002/);
+  page.confirm();
+  await page.run("submitBillingPurchase()");
+  assert.deepEqual(JSON.parse(page.writes[0].body), {plan_version: 4, period_count: 2, amount_usd: "0.000000000001", subscription_config_version: 8, operation_id: "operation-1"});
 });
 
 test("a new subscription omits the old overwrite configuration version", async () => {
@@ -321,6 +388,53 @@ test("Owner creates inactive plans with default minimum and edits with a version
   assert.equal(JSON.parse(page.writes[1].body).channel_id, "custom");
   assert.equal(page.confirmations.length, 0);
   assert.match(page.node("billing-plan-edit-warning").textContent, /保留已有绑定/);
+});
+
+test("Owner edits amount tiers and can switch a ten-day plan back to fixed pricing", async () => {
+  const page = dashboard("owner");
+  const tiers = [{threshold_usd: "10", multiplier: "1.5"}, {threshold_usd: "20", multiplier: "2"}];
+  page.context.tiers = tiers;
+  await page.run('Object.assign(initialPlan, {tier: "custom", period_days: 10, amount_tiers: tiers}); openBillingPlanEditor(initialPlan)');
+  assert.equal(page.editor.elements.pricing_mode.value, "amount");
+  assert.equal(page.node("billing-plan-fixed-pricing").disabled, true);
+  assert.equal(page.node("billing-plan-amount-pricing").disabled, false);
+  assert.deepEqual(page.snapshot("readBillingPlanAmountTiers()"), tiers);
+  page.run('addBillingPlanTier({threshold_usd: "0", multiplier: "1.25"})');
+  page.editor.elements.reason.value = "调整额度档位";
+  await page.run("submitBillingPlan()");
+  const body = JSON.parse(page.writes[0].body);
+  assert.equal(body.period_days, 10);
+  assert.equal(body.channel_id, customChannel.id);
+  assert.deepEqual(body.amount_tiers, [{threshold_usd: "0", multiplier: "1.25"}, ...tiers]);
+  assert.ok(!("allowance_usd" in body || "price_usd" in body));
+  await page.run("openBillingPlanEditor(initialPlan)");
+  page.editor.elements.pricing_mode.value = "fixed";
+  page.run('syncBillingPlanPricing(byId("billing-plan-form"))');
+  assert.equal(page.node("billing-plan-amount-pricing").disabled, true);
+  page.editor.elements.price_usd.value = "8";
+  page.editor.elements.allowance_usd.value = "18";
+  page.editor.elements.reason.value = "固定额度";
+  await page.run("submitBillingPlan()");
+  const fixed = JSON.parse(page.writes[1].body);
+  assert.equal(fixed.price_usd, "8"); assert.equal(fixed.allowance_usd, "18");
+  assert.ok(!("amount_tiers" in fixed));
+});
+
+test("Owner cannot submit empty, ambiguous or out-of-range amount tiers", async () => {
+  const page = dashboard("owner");
+  await page.run("openBillingPlanEditor(initialPlan)");
+  page.editor.elements.pricing_mode.value = "amount";
+  page.editor.elements.reason.value = "设置分档";
+  await assert.rejects(page.run("submitBillingPlan()"), /至少添加一个/);
+  page.run('addBillingPlanTier({threshold_usd: "10", multiplier: "1.5"}); addBillingPlanTier({threshold_usd: "10.0", multiplier: "2"})');
+  await assert.rejects(page.run("submitBillingPlan()"), /门槛不能重复/);
+  const threshold = page.controls(".tier-threshold")[1];
+  const multiplier = page.controls(".tier-multiplier")[1];
+  threshold.value = "0.0000000000001";
+  await assert.rejects(page.run("submitBillingPlan()"), /金额门槛/);
+  threshold.value = "0.000000000001"; multiplier.value = "0";
+  await assert.rejects(page.run("submitBillingPlan()"), /倍率须大于 0/);
+  assert.equal(page.writes.length, 0);
 });
 
 test("uncertain Owner edits retry the original frozen fields", async () => {

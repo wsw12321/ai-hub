@@ -2244,6 +2244,17 @@ code {
   overflow-wrap: anywhere;
 }
 
+.billing-purchase-counts {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: .75rem;
+}
+
+#billing-purchase-form > .muted {
+  margin: 0;
+}
+
 .billing-purchase-summary {
   display: grid;
   gap: .6rem;
@@ -2753,6 +2764,29 @@ dialog::backdrop {
 dialog form {
   display: grid;
   gap: 1rem;
+}
+
+.billing-plan-pricing,
+#billing-plan-amount-tiers {
+  display: grid;
+  gap: .75rem;
+}
+
+.billing-plan-pricing {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+.billing-plan-pricing legend { padding: 0; font-weight: 600; }
+.billing-plan-pricing p { margin: .35rem 0 0; }
+#billing-plan-add-tier { justify-self: start; }
+.billing-plan-tier-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) auto;
+  gap: .5rem;
+  align-items: end;
 }
 
 .dialog-heading h2 {

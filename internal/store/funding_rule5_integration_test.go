@@ -387,6 +387,55 @@ func TestFundingRule5PostgresIntegration(t *testing.T) {
 		}
 	})
 
+	t.Run("99 restricted copies share routing and charge their periods in priority order", func(t *testing.T) {
+		const quantity = 99
+		u, d, k := billingIntegrationPrincipal(t, ctx, s, "rule5-many-copies-"+suffix)
+		platform := account(nil)
+		plan := platformPlan("Restricted copies", "1")
+		scope(plan, "", PlanProviderScopeSelected, platform)
+		credit(u, "99")
+		purchase, err := s.PurchaseBillingPlan(ctx, PurchaseBillingPlanParams{
+			BillingWriteParams: billingIntegrationWrite(t, u.ID, "buy 99 restricted subscriptions", now),
+			UserID:             u.ID, PlanID: plan.ID, PlanVersion: plan.Version, PeriodCount: 1, Quantity: quantity,
+		})
+		if err != nil || len(purchase.Subscriptions) != quantity {
+			t.Fatalf("purchased %d subscriptions: %v", len(purchase.Subscriptions), err)
+		}
+		subscriptionIDs := make([]string, quantity)
+		for i, sub := range purchase.Subscriptions {
+			subscriptionIDs[i] = sub.ID
+		}
+		if _, err := s.db.ExecContext(ctx, `UPDATE billing_subscriptions s SET priority=c.priority
+			FROM unnest($1::uuid[]) WITH ORDINALITY AS c(id,priority) WHERE s.id=c.id`, subscriptionIDs); err != nil {
+			t.Fatal(err)
+		}
+
+		id := "rule5-many-copies-" + suffix
+		if got := mustAdmit(u, d, k, id); !reflect.DeepEqual(got, []UpstreamAllocationGroup{layer(subscriptionIDs[0], platform)}) {
+			t.Fatalf("routing groups = %+v", got)
+		}
+		var periods int
+		if err := s.db.QueryRowContext(ctx, `SELECT count(DISTINCT l.subscription_period_id)
+			FROM billing_reservation_layers l JOIN billing_reservations r USING (request_id)
+			WHERE l.request_id=$1 AND l.kind='subscription'
+			AND r.channel_snapshot->(l.subscription_period_id::text)->>'channel_id'=$2`, id, plan.ChannelID).Scan(&periods); err != nil || periods != quantity {
+			t.Fatalf("admitted subscription periods with the plan channel = %d, %v", periods, err)
+		}
+		complete(id, platform, quantity)
+		if settled := settle(id); amounts(settled) != [3]string{"99.000000000000", "99.000000000000", "0.000000000000"} {
+			t.Fatalf("settlement = %v", amounts(settled))
+		}
+		var correctCharges int
+		if err := s.db.QueryRowContext(ctx, `SELECT count(DISTINCT p.id)
+			FROM billing_charge_allocations a
+			JOIN billing_subscription_periods p ON p.id=a.subscription_period_id
+			JOIN billing_subscriptions s ON s.id=p.subscription_id
+			WHERE a.request_id=$1 AND a.source_type='subscription' AND a.amount_usd=1 AND p.remaining_usd=0
+			AND a.allocation_order=s.priority AND s.user_id=$2 AND s.source_plan_id=$3`, id, u.ID, plan.ID).Scan(&correctCharges); err != nil || correctCharges != quantity {
+			t.Fatalf("independent $1 charges in priority order = %d, %v", correctCharges, err)
+		}
+	})
+
 	t.Run("seller plan pays only for seller accounts and never touches cash", func(t *testing.T) {
 		seller := globalUsageIntegrationUser(t, ctx, s, "rule5-seller-"+suffix, UserRoleMember)
 		u, d, k := billingIntegrationPrincipal(t, ctx, s, "rule5-buyer-"+suffix)

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/wsw/codex-gateway/internal/billing"
 	"github.com/wsw/codex-gateway/internal/httpx"
 	"github.com/wsw/codex-gateway/internal/store"
 )
@@ -84,6 +86,7 @@ type billingPlanInput struct {
 	PeriodDays     int
 	ModelIDs       []string
 	AllowanceUSD   string
+	AmountTiers    []store.BillingPlanAmountTier
 	MinPeriodCount *int
 	Active         *bool
 	Version        *int64
@@ -91,11 +94,13 @@ type billingPlanInput struct {
 
 func (s *Server) decodeBillingPlan(w http.ResponseWriter, r *http.Request, updating bool) (billingPlanInput, bool) {
 	var input billingPlanInput
+	var rawTiers []json.RawMessage
 	fields := map[string]any{
 		"operation_id": &input.OperationID, "reason": &input.Reason,
 		"name": &input.Name, "price_usd": &input.PriceUSD, "channel_id": &input.ChannelID,
 		"tier": &input.Tier, "allowance_usd": &input.AllowanceUSD,
-		"period_days": &input.PeriodDays, "model_ids": &input.ModelIDs,
+		"amount_tiers": &rawTiers,
+		"period_days":  &input.PeriodDays, "model_ids": &input.ModelIDs,
 		"min_period_count": &input.MinPeriodCount, "active": &input.Active,
 	}
 	if updating {
@@ -113,6 +118,22 @@ func (s *Server) decodeBillingPlan(w http.ResponseWriter, r *http.Request, updat
 	if !validBillingPeriod(input.Tier, input.PeriodDays) || !s.validBillingModels(input.ModelIDs) {
 		s.billingInputError(w, r)
 		return input, false
+	}
+	if len(rawTiers) != 0 && (input.PriceUSD != "" || input.AllowanceUSD != "") {
+		s.billingInputError(w, r)
+		return input, false
+	}
+	for _, raw := range rawTiers {
+		var tier store.BillingPlanAmountTier
+		if err := decodeExactJSONObject(json.NewDecoder(bytes.NewReader(raw)), map[string]any{"threshold_usd": &tier.ThresholdUSD, "multiplier": &tier.Multiplier}); err != nil {
+			badJSON(w, r, err)
+			return input, false
+		}
+		if tier.ThresholdUSD == "" || tier.Multiplier == "" {
+			s.billingInputError(w, r)
+			return input, false
+		}
+		input.AmountTiers = append(input.AmountTiers, tier)
 	}
 	return input, true
 }
@@ -132,7 +153,7 @@ func (s *Server) createBillingPlan(w http.ResponseWriter, r *http.Request) {
 	plan, err := s.billingPlanStorage().CreateBillingPlan(r.Context(), store.CreateBillingPlanParams{
 		BillingWriteParams: s.billingWriteParams(r, input.OperationID, input.Reason),
 		Name:               input.Name, PriceUSD: input.PriceUSD, Tier: input.Tier, AllowanceUSD: input.AllowanceUSD,
-		PeriodDays: input.PeriodDays, ModelIDs: input.ModelIDs, ChannelID: input.ChannelID,
+		PeriodDays: input.PeriodDays, ModelIDs: input.ModelIDs, ChannelID: input.ChannelID, AmountTiers: input.AmountTiers,
 		MinPeriodCount: minPeriodCount, Active: active,
 	})
 	if err != nil {
@@ -151,7 +172,7 @@ func (s *Server) updateBillingPlan(w http.ResponseWriter, r *http.Request) {
 		BillingWriteParams: s.billingWriteParams(r, input.OperationID, input.Reason),
 		PlanID:             r.PathValue("plan_id"), Version: *input.Version,
 		Name: input.Name, PriceUSD: input.PriceUSD, Tier: input.Tier, AllowanceUSD: input.AllowanceUSD,
-		PeriodDays: input.PeriodDays, ModelIDs: input.ModelIDs, ChannelID: input.ChannelID,
+		PeriodDays: input.PeriodDays, ModelIDs: input.ModelIDs, ChannelID: input.ChannelID, AmountTiers: input.AmountTiers,
 		MinPeriodCount: *input.MinPeriodCount, Active: *input.Active,
 	})
 	if err != nil {
@@ -190,19 +211,24 @@ type billingPlanTransactionInput struct {
 	PlanVersion               *int64
 	SubscriptionConfigVersion *int64
 	PeriodCount               *int
+	Quantity                  int
+	AmountUSD                 string
 	// AcknowledgeThirdParty is optional: a seller plan that a member's API
 	// supplier may serve needs it.
 	AcknowledgeThirdParty bool
 }
 
 func (s *Server) decodeBillingPlanTransaction(w http.ResponseWriter, r *http.Request, purchasing bool) (billingPlanTransactionInput, bool) {
-	var input billingPlanTransactionInput
+	input := billingPlanTransactionInput{Quantity: 1}
+	var amountUSD *string
 	fields := map[string]any{
 		"operation_id": &input.OperationID, "plan_version": &input.PlanVersion,
 		"period_count": &input.PeriodCount, "acknowledge_third_party": &input.AcknowledgeThirdParty,
+		"amount_usd": &amountUSD,
 	}
 	if purchasing {
 		fields["plan_id"] = &input.PlanID
+		fields["quantity"] = &input.Quantity
 	} else {
 		fields["subscription_config_version"] = &input.SubscriptionConfigVersion
 	}
@@ -213,9 +239,18 @@ func (s *Server) decodeBillingPlanTransaction(w http.ResponseWriter, r *http.Req
 		input.PlanVersion == nil || *input.PlanVersion < 1 ||
 		(!purchasing && (input.SubscriptionConfigVersion == nil || *input.SubscriptionConfigVersion < 1)) ||
 		input.PeriodCount == nil || *input.PeriodCount < 1 || *input.PeriodCount > 99 ||
+		input.Quantity < 1 || input.Quantity > store.MaxBillingPlanQuantity ||
 		(purchasing && input.PlanID == "") {
 		s.billingInputError(w, r)
 		return input, false
+	}
+	if amountUSD != nil {
+		var err error
+		input.AmountUSD, err = billing.ParsePositivePrice(*amountUSD)
+		if err != nil {
+			s.billingInputError(w, r)
+			return input, false
+		}
 	}
 	return input, true
 }
@@ -239,6 +274,7 @@ func (s *Server) purchaseBillingPlan(w http.ResponseWriter, r *http.Request) {
 		BillingWriteParams: s.billingWriteParams(r, input.OperationID, "用户购买套餐并新增订阅"),
 		UserID:             userFrom(r.Context()).ID, PlanID: input.PlanID, PlanVersion: *input.PlanVersion,
 		PeriodCount: *input.PeriodCount, AcknowledgeThirdParty: input.AcknowledgeThirdParty,
+		Quantity: input.Quantity, AmountUSD: input.AmountUSD,
 		LocalSupplierBases: s.localSupplierSaleBases(),
 	})
 	if err != nil {
@@ -262,6 +298,7 @@ func (s *Server) renewBillingSubscription(w http.ResponseWriter, r *http.Request
 		BillingWriteParams: s.billingWriteParams(r, input.OperationID, "用户续费已绑定套餐"),
 		UserID:             userFrom(r.Context()).ID, SubscriptionID: subscriptionID, PlanVersion: *input.PlanVersion,
 		SubscriptionConfigVersion: *input.SubscriptionConfigVersion, PeriodCount: *input.PeriodCount,
+		AmountUSD:             input.AmountUSD,
 		AcknowledgeThirdParty: input.AcknowledgeThirdParty,
 		LocalSupplierBases:    s.localSupplierSaleBases(),
 	})

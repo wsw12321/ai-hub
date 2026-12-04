@@ -121,17 +121,18 @@ test("members load the marketplace and see seller plans with their warnings", as
 test("a third-party plan needs the buyer's consent", async () => {
   const ui = dashboard("member");
   const form = ui.node("billing-purchase-form");
-  form.elements = {confirmed: {checked: true}, acknowledge_third_party: {checked: false}, period_count: {value: "1"}};
+  form.elements = {confirmed: {checked: true}, acknowledge_third_party: {checked: false}, period_count: {value: "1"}, quantity: {value: "2"}};
   ui.run(`billingPurchaseDraft = {kind: "purchase", plan: ${JSON.stringify(sellerPlan)}, userID: "member-id", generation: identityGeneration, thirdParty: true};`);
   ui.run('billingDetail = {user: {id: "member-id"}}; billingDetailLoading = false;');
   await assert.rejects(ui.run("submitBillingPurchase()"), /第三方 API 供应商/);
   form.elements.acknowledge_third_party.checked = true;
   ui.run("refreshBillingPlanData = async () => true;");
-  ui.responses.push({plan: sellerPlan, subscription: {}, total_usd: "2", balance_usd: "8"});
+  ui.responses.push({plan: sellerPlan, subscription: {id: "sub1"}, subscriptions: [{id: "sub1"}, {id: "sub2"}], total_usd: "4", balance_usd: "6"});
   await ui.run("submitBillingPurchase()");
   assert.equal(ui.calls[0].path, "/admin/billing/me/purchases");
   assert.equal(ui.calls[0].body.acknowledge_third_party, true);
   assert.equal(ui.calls[0].body.plan_id, "s1");
+  assert.equal(ui.calls[0].body.quantity, 2);
 });
 
 const myPlans = {

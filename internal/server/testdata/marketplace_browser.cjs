@@ -125,7 +125,7 @@ async function dashboard(browser, viewport, user, hash, handler) {
         await page.getByRole("button", {name: "确认购买"}).click();
         await page.locator("#billing-purchase-dialog").waitFor({state: "hidden"});
         assert.deepEqual({...writes[0], body: {...writes[0].body, operation_id: "x"}}, {path: "/admin/billing/me/purchases", method: "POST",
-          body: {plan_version: 1, period_count: 2, plan_id: "s2", acknowledge_third_party: true, operation_id: "x"}});
+          body: {plan_version: 1, period_count: 2, quantity: 1, plan_id: "s2", acknowledge_third_party: true, operation_id: "x"}});
       }
       assert.deepEqual(errors, []);
       await page.close();

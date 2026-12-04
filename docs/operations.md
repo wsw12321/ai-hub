@@ -692,11 +692,18 @@ Owner 可在“额度与订阅”搜索并勾选用户，预览名单与参数�
 不会自动加入；勾选“GPT 全系”等则保存 `family:gpt`，以后定价的同系模型自动适用
 （见[模型全系范围](#模型全系范围0049)）。
 
-购买总是新增独立订阅，从当前时刻开始首个权益段，使用现金余额按成交价格付款。
+购买时分别选择份数（1–99）和每份期数。购买 2 份、每份 3 期，会同时开通 2 个独立的
+3 期订阅，各自记录额度、到期时间和续费。现金余额一次扣除「每份每期金额 × 期数 × 份数」。
 续费明确作用于本人某个尚未到期的已购订阅，按最新套餐报价买入后追加到全部已购权益
 结束之后。确认页显示单价、总价、追加额度／周期／模型以及实际开始时间。当前周期的
 余额及全部已购权益段保持原配置，跨入新段时才切换配置；多次续费可追加不同配置段。
 每次购买或续费为 `1–99` 期且符合套餐最低数量，累计期数可超过 `99`。
+
+Owner 创建或编辑平台套餐时，可以选择自定义金额并设置周期和额度倍率。用户购买或续费时
+填写每份每期的美元金额，系统选取该金额严格超过的最高门槛。未超过任何门槛时按 1 倍计算。
+例如，10 天一期，超过 10 美元给 1.5 倍、超过 20 美元给 2 倍。每期支付 20 美元得到
+30 美元额度，每期支付 21 美元得到 42 美元额度。份数和期数只参与总价计算。
+套餐绑定的计费渠道决定调用模型时的扣费倍率，金额档位决定每个周期发放的额度。
 
 编辑套餐保留订阅绑定；下架只停止新购买，原绑定仍可续费。逻辑删除套餐立即解除
 续费资格，已购权益、成交快照、历史幂等响应保持原样。管理员订阅不绑定套餐、不能续费；
@@ -705,13 +712,13 @@ Owner 可在“额度与订阅”搜索并勾选用户，预览名单与参数�
 | 接口 | 用途 |
 | --- | --- |
 | `GET /admin/billing/plans` | 查询上架套餐；Owner 可用 `include_inactive=true` 包含下架套餐 |
-| `POST /admin/billing/plans` | Owner 创建套餐 |
+| `POST /admin/billing/plans` | Owner 创建套餐，须指定 `channel_id`。固定价提交 `price_usd` 和 `allowance_usd`，自定义金额提交 `amount_tiers`，例如 `[{"threshold_usd":"10","multiplier":"1.5"},{"threshold_usd":"20","multiplier":"2"}]` |
 | `PUT /admin/billing/plans/{plan_id}` | Owner 编辑／上下架，携带 `version` |
 | `DELETE /admin/billing/plans/{plan_id}` | Owner 逻辑删除并解除绑定，携带 `version` |
 | `POST /admin/billing/users/{user_id}/subscriptions` | Owner 新增独立订阅 |
 | `PUT/DELETE /admin/billing/users/{user_id}/subscriptions/{subscription_id}` | Owner 重开／停用指定订阅 |
-| `POST /admin/billing/me/purchases` | 本人购买，提交 `plan_id`、`plan_version`、`period_count` |
-| `POST /admin/billing/me/subscriptions/{subscription_id}/renewals` | 本人追加权益，提交 `plan_version`、`subscription_config_version`、`period_count` |
+| `POST /admin/billing/me/purchases` | 本人购买，提交 `plan_id`、`plan_version`、`period_count`。可指定 `quantity`，默认 1 份。自定义金额套餐还须提交每份每期的 `amount_usd` |
+| `POST /admin/billing/me/subscriptions/{subscription_id}/renewals` | 为指定订阅追加权益，提交 `plan_version`、`subscription_config_version`、`period_count`。自定义金额套餐还须提交新权益段每期的 `amount_usd` |
 
 账务写入携带 `operation_id` 和 `reason`，金额用十进制字符串。购买不接受旧订阅配置
 版本或覆盖参数。套餐或订阅配置版本改变时返回冲突，必须刷新报价并重新确认。响应
@@ -824,6 +831,7 @@ ORDER BY occurred_at DESC LIMIT 50;
   Owner 停用成员账号后，该账号也不再自用。
 - 平台套餐的供应商范围在套餐卡片的“供应商范围”中设置，从下一次请求起生效，不提升套餐版本，
   也不影响续费。范围里的账号被转出或删除后自动失效，编辑器会标出并在保存时移除。
+- 单次请求的扣费层超过 64 层时，同一套餐下第三方授权和可用账号列表都相同的订阅，共用优先级最高的那份订阅向 CPA 查询资格。结算仍按受理时的顺序逐份扣除额度；独立转发范围超过 64 层时，请求仍受转发上限约束。
 
 ### 卖家套餐、审核与商城（0054）
 

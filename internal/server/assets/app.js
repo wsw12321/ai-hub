@@ -6032,6 +6032,7 @@ function syncBillingPlanControls() {
     if (picker) picker.disabled = Boolean(pending);
     const channel = form.elements?.channel_id;
     if (channel) channel.disabled = Boolean(pending) || !billingPlanChannelsReady || billingPlanEdit?.delete === true;
+    if (kind === "plan" && form.elements?.pricing_mode) syncBillingPlanPricing(form);
     const button = byId(kind === "plan" ? "billing-plan-submit" : "billing-purchase-submit");
     if (!button) continue;
     button.disabled = Boolean(pending?.busy) || Boolean(pending && !matches) || (kind === "plan"
@@ -6070,6 +6071,11 @@ function billingPlanModelText(plan) {
     model === `family:${family.id}` || modelFamilyGroup(model) === family.group))) || "无";
 }
 
+function billingAmountTierText(plan) {
+  const tiers = plan.amount_tiers.map((tier) => `大于 ${formatUSD(tier.threshold_usd)} 为 ${tier.multiplier} 倍`);
+  return `每份每期的金额决定额度倍率，基础为 1 倍。${tiers.join("，")}。适用已超过的最高门槛。`;
+}
+
 function renderBillingPlans() {
   const host = byId("billing-plans");
   if (!host) return;
@@ -6080,16 +6086,18 @@ function renderBillingPlans() {
   }
   host.replaceChildren(...billingPlans.map((plan) => {
       const seller = plan.platform === false;
+      const custom = Boolean(plan.amount_tiers?.length);
       const card = element("article", {className: `billing-plan-card${seller ? " seller-plan" : ""}`, dataset: {planID: plan.id}},
       element("header", {}, element("h4", {text: plan.name}),
         seller ? element("span", {className: "status-badge", text: "成员套餐", dataset: {status: "pending"}}) : null,
         element("span", {className: "status-badge", text: plan.active ? "已上架" : "已下架", dataset: {status: plan.active ? "active" : "disabled"}})),
       seller ? element("p", {className: "seller-plan-seller", text: `卖家：${plan.seller_name || "成员"}`}) : null,
       plan.description ? element("p", {className: "seller-plan-description", text: plan.description}) : null,
-      element("strong", {className: "billing-plan-price", text: `${formatUSD(plan.price_usd)} / 期`}),
+      element("strong", {className: "billing-plan-price", text: custom ? "自选每期金额" : `${formatUSD(plan.price_usd)} / 期`}),
       element("p", {text: `每期 ${billingPeriodDays(plan)} 天 · ${billingPlanModelText(plan)}`}),
       !seller && plan.channel ? element("p", {className: "billing-plan-scope", text: billingChannelText(plan.channel)}) : null,
-      element("p", {text: `每期额度 ${formatUSD(plan.allowance_usd)} · ${plan.min_period_count} 期起购`}),
+      custom ? element("p", {text: billingAmountTierText(plan)}) : null,
+      element("p", {text: `${custom ? "" : `每期额度 ${formatUSD(plan.allowance_usd)} · `}${plan.min_period_count} 期起购`}),
       seller ? element("p", {className: "billing-plan-scope", text: marketPlanProviderText(plan)}) : null,
       seller && plan.third_party_api ? element("p", {className: "billing-purchase-warning", text: "含第三方 API 供应商：对方能看到经它处理的请求内容。"}) : null,
       seller && plan.own ? element("p", {className: "muted", text: "这是你发布的套餐，不能自己购买。"}) : null,
@@ -6385,9 +6393,9 @@ async function setBillingSelfUse(enabled) {
   }
 }
 
-function billingPlanPeriodCount(value, minimum = 1) {
+function billingPlanPeriodCount(value, minimum = 1, label = "本次周期数") {
   const raw = String(value).trim();
-  if (!/^[1-9][0-9]?$/.test(raw) || Number(raw) < minimum) throw new Error(`本次周期数须为 ${minimum}–99 的整数。`);
+  if (!/^[1-9][0-9]?$/.test(raw) || Number(raw) < minimum) throw new Error(`${label}须为 ${minimum}–99 的整数。`);
   return Number(raw);
 }
 
@@ -6397,6 +6405,39 @@ function billingPlanTotal(price, count) {
   const scale = (match[2] || "").length;
   const digits = (BigInt(match[1] + (match[2] || "")) * BigInt(count)).toString().padStart(scale + 1, "0");
   return scale ? `${digits.slice(0, -scale)}.${digits.slice(-scale)}` : digits;
+}
+
+const billingPlanDecimalPattern = /^(0|[1-9][0-9]{0,17})(\.[0-9]{1,12})?$/;
+
+function billingPurchaseQuote(draft, form) {
+  const plan = draft.plan;
+  const count = billingPlanPeriodCount(form.elements.period_count.value, plan.min_period_count);
+  const quantity = draft.kind === "purchase" ? billingPlanPeriodCount(form.elements.quantity.value, 1, "购买数量") : 1;
+  const custom = Boolean(plan.amount_tiers?.length);
+  const price = custom ? form.elements.amount_usd.value.trim() : plan.price_usd;
+  if (!billingPlanDecimalPattern.test(price) || decimalUnits(price) <= 0n) {
+    throw new Error(custom ? "请输入大于零的每份每期金额，最多 18 位整数和 12 位小数。" : "套餐价格无效。");
+  }
+  const amount = decimalUnits(price);
+  let allowance = plan.allowance_usd, multiplier = "1";
+  if (custom) {
+    let highest = -1n;
+    for (const tier of plan.amount_tiers) {
+      const threshold = decimalUnits(tier.threshold_usd);
+      if (amount > threshold && threshold > highest) {
+        highest = threshold;
+        multiplier = tier.multiplier;
+      }
+    }
+    const scale = 10n ** BigInt(decimalScale);
+    const units = (amount * decimalUnits(multiplier) + scale / 2n) / scale;
+    if (units === 0n || units >= 10n ** 30n) throw new Error("每期额度超出支持范围，请调整金额。");
+    allowance = decimalString(units);
+  }
+  const totalUnits = amount * BigInt(count) * BigInt(quantity);
+  if (totalUnits >= 10n ** 30n) throw new Error("购买总价超出支持范围，请调整金额或数量。");
+  const total = decimalString(totalUnits);
+  return {count, quantity, price, multiplier, allowance, total};
 }
 
 function billingRenewalExpiry(subscription, plan, count) {
@@ -6423,14 +6464,23 @@ function openBillingPurchase(plan, kind = "purchase", subscription = null) {
     configVersion: version, userID: state.user.id, generation: identityGeneration, thirdParty};
   const form = byId("billing-purchase-form");
   form.reset();
+  const custom = Boolean(plan.amount_tiers?.length);
+  form.elements.quantity.value = "1";
+  form.elements.quantity.required = kind === "purchase";
+  form.elements.amount_usd.required = custom;
+  byId("billing-purchase-quantity").classList.toggle("hidden", kind === "renewal");
+  byId("billing-purchase-amount").classList.toggle("hidden", !custom);
+  const rules = byId("billing-purchase-rules");
+  rules.textContent = custom ? billingAmountTierText(plan) : "";
+  rules.classList.toggle("hidden", !custom);
   form.elements.period_count.min = String(plan.min_period_count);
   form.elements.period_count.value = String(plan.min_period_count);
   form.elements.confirmed.checked = false;
   if (form.elements.acknowledge_third_party) form.elements.acknowledge_third_party.checked = false;
   byId("billing-purchase-third-party")?.classList.toggle("hidden", !thirdParty);
   byId("billing-purchase-title").textContent = kind === "renewal" ? "续费当前套餐" : "购买订阅";
-  byId("billing-purchase-plan").textContent = `${plan.name} · 每期 ${formatUSD(plan.price_usd)}`;
-  byId("billing-purchase-minimum").textContent = `本次最低 ${plan.min_period_count} 期，最多 99 期。总价由服务端按单价 × 本次数量计算。`;
+  byId("billing-purchase-plan").textContent = custom ? plan.name : `${plan.name} · 每期 ${formatUSD(plan.price_usd)}`;
+  byId("billing-purchase-minimum").textContent = `每期 ${billingPeriodDays(plan)} 天，每份可选 ${plan.min_period_count}–99 期。`;
   setLocalMessage(form);
   updateBillingPurchaseSummary();
   syncBillingPlanControls();
@@ -6443,16 +6493,17 @@ function updateBillingPurchaseSummary() {
   const {plan, subscription, kind} = draft;
   const host = byId("billing-purchase-summary");
   try {
-    const count = billingPlanPeriodCount(byId("billing-purchase-form").elements.period_count.value, plan.min_period_count);
-    const total = billingPlanTotal(plan.price_usd, count);
-    const lines = [`本次金额：${formatUSD(plan.price_usd)} × ${count} 期 = ${formatUSD(total)}`,
-      `每期额度：${formatUSD(plan.allowance_usd)} · 每期 ${billingPeriodDays(plan)} 天`,
+    const {count, quantity, price, allowance, multiplier, total} = billingPurchaseQuote(draft, byId("billing-purchase-form"));
+    const copies = kind === "purchase" ? ` × ${quantity} 份` : "";
+    const quota = plan.amount_tiers?.length ? `${formatUSD(price)} × ${multiplier} = ${formatUSD(allowance)}` : formatUSD(allowance);
+    const lines = [`本次金额：${formatUSD(price)} × ${count} 期${copies} = ${formatUSD(total)}`,
+      `每份每期额度：${quota} · 每期 ${billingPeriodDays(plan)} 天`,
       `适用模型：${billingPlanModelText(plan)}`];
     if (plan.channel && plan.platform !== false) lines.push(billingChannelText(plan.channel));
     if (kind === "renewal") {
       lines.push(`追加权益生效：${formatDateTime(subscription.expires_at)}；追加 ${count} 期；新到期时间：${formatDateTime(billingRenewalExpiry(subscription, plan, count))}`);
       lines.push(`当前第 ${subscription.current_period_number} 期，剩余额度 ${formatUSD(subscription.remaining_usd)}；续费保留本周期和剩余额度。`);
-    } else lines.push(`成交后从当前时刻、第 1 期开始，共 ${count} 期，首期补满 ${formatUSD(plan.allowance_usd)}。`);
+    } else lines.push(`将获得 ${quantity} 个独立订阅，每个订阅从第 1 期开始，共 ${count} 期，首期补满 ${formatUSD(allowance)}。`);
     host.replaceChildren(...lines.map((text) => element("p", {text})));
   } catch (error) { host.replaceChildren(element("p", {text: friendlyError(error)})); }
   byId("billing-purchase-warning").textContent = kind === "renewal"
@@ -6488,15 +6539,62 @@ async function loadBillingPlanChannels(plan) {
   }
 }
 
+function addBillingPlanTier(tier = {}) {
+  const threshold = element("input", {className: "tier-threshold", attributes: {inputmode: "decimal", autocomplete: "off", required: "", placeholder: "例如 10"}});
+  const multiplier = element("input", {className: "tier-multiplier", attributes: {inputmode: "decimal", autocomplete: "off", required: "", placeholder: "例如 1.5"}});
+  threshold.value = tier.threshold_usd ?? "";
+  multiplier.value = tier.multiplier ?? "";
+  const remove = element("button", {type: "button", className: "secondary", text: "移除", attributes: {"aria-label": "移除此金额档位"}});
+  const row = element("div", {className: "billing-plan-tier-row"},
+    element("label", {text: "金额大于（USD）"}, threshold),
+    element("label", {text: "额度倍率"}, multiplier), remove);
+  remove.addEventListener("click", () => {
+    row.remove();
+    byId("billing-plan-add-tier").focus();
+  });
+  byId("billing-plan-amount-tiers").append(row);
+  return threshold;
+}
+
+function syncBillingPlanPricing(form) {
+  const amountPricing = form.elements.pricing_mode.value === "amount";
+  for (const [id, visible] of [["billing-plan-fixed-pricing", !amountPricing], ["billing-plan-amount-pricing", amountPricing]]) {
+    const fields = byId(id);
+    fields.classList.toggle("hidden", !visible);
+    fields.disabled = !visible || Boolean(billingPlanOperation);
+  }
+}
+
+function readBillingPlanAmountTiers() {
+  const tiers = all(".billing-plan-tier-row", byId("billing-plan-amount-tiers")).map((row) => ({
+    threshold_usd: row.querySelector(".tier-threshold").value.trim(),
+    multiplier: row.querySelector(".tier-multiplier").value.trim(),
+  }));
+  if (!tiers.length) throw new Error("请至少添加一个金额档位。");
+  const thresholds = new Set();
+  for (const tier of tiers) {
+    if (!billingPlanDecimalPattern.test(tier.threshold_usd)) throw new Error("金额门槛须为非负十进制数，最多 18 位整数和 12 位小数。");
+    if (!billingPlanDecimalPattern.test(tier.multiplier) || decimalUnits(tier.multiplier) <= 0n) throw new Error("额度倍率须大于 0，最多 18 位整数和 12 位小数。");
+    const units = decimalUnits(tier.threshold_usd);
+    if (thresholds.has(units)) throw new Error("金额门槛不能重复。");
+    thresholds.add(units);
+  }
+  return tiers.sort((left, right) => decimalUnits(left.threshold_usd) < decimalUnits(right.threshold_usd) ? -1 : 1);
+}
+
 function openBillingPlanEditor(plan = null, deleting = false) {
   if (loggingOut || state?.user?.role !== "owner" || billingPlanOperation) return;
   billingPlanEdit = plan ? {...plan, delete: deleting} : null;
   billingPlanChannelsReady = false;
   const form = byId("billing-plan-form");
   form.reset();
-  for (const [name, value] of Object.entries({name: plan?.name || "", price_usd: plan?.price_usd || "",
-    tier: plan?.tier || "day", allowance_usd: plan?.allowance_usd || "", min_period_count: plan?.min_period_count || 1,
+  const amountPricing = Boolean(plan?.amount_tiers?.length);
+  for (const [name, value] of Object.entries({name: plan?.name || "", price_usd: amountPricing ? "" : plan?.price_usd || "",
+    pricing_mode: amountPricing ? "amount" : "fixed", tier: plan?.tier || "day",
+    allowance_usd: amountPricing ? "" : plan?.allowance_usd || "", min_period_count: plan?.min_period_count || 1,
     active: String(plan?.active === true), period_days: plan?.period_days || 1, reason: ""})) form.elements[name].value = String(value);
+  byId("billing-plan-amount-tiers").replaceChildren();
+  for (const tier of plan?.amount_tiers || []) addBillingPlanTier(tier);
   byId("billing-plan-dialog-title").textContent = plan ? "编辑套餐" : "创建套餐";
   byId("billing-plan-edit-warning").classList.toggle("hidden", !plan);
   byId("billing-plan-edit-warning").textContent = "修改配置保留已有绑定。周期、额度和模型范围的新配置用于之后的购买与续费；切换渠道从下一次请求起生效。下架后已有订阅仍可续费。";
@@ -6530,13 +6628,15 @@ async function submitBillingPurchase() {
   const form = byId("billing-purchase-form");
   if (!form.elements.confirmed.checked) throw new Error("请先核对并确认权益变化。");
   if (draft.thirdParty && !form.elements.acknowledge_third_party?.checked) throw new Error("请先确认第三方 API 供应商的说明。");
-  const count = billingPlanPeriodCount(form.elements.period_count.value, draft.plan.min_period_count);
-  billingPlanTotal(draft.plan.price_usd, count);
+  const {count, quantity, price} = billingPurchaseQuote(draft, form);
   if (draft.kind === "renewal") billingRenewalExpiry(draft.subscription, draft.plan, count);
   const payload = {plan_version: draft.plan.version, period_count: count};
+  if (draft.plan.amount_tiers?.length) payload.amount_usd = price;
   if (draft.thirdParty) payload.acknowledge_third_party = true;
-  if (draft.kind === "purchase") payload.plan_id = draft.plan.id;
-  else payload.subscription_config_version = draft.configVersion;
+  if (draft.kind === "purchase") {
+    payload.plan_id = draft.plan.id;
+    payload.quantity = quantity;
+  } else payload.subscription_config_version = draft.configVersion;
   const path = draft.kind === "purchase" ? "/admin/billing/me/purchases" : `/admin/billing/me/subscriptions/${encodeURIComponent(draft.subscription.id)}/renewals`;
   billingPlanOperation = makeBillingPlanOperation(draft.kind, path, "POST", payload);
   await executeBillingPlanOperation(billingPlanOperation);
@@ -6554,15 +6654,19 @@ async function submitBillingPlan() {
     await executeBillingPlanOperation(billingPlanOperation);
     return;
   }
-  const payload = {name: String(data.get("name") || "").trim(), price_usd: String(data.get("price_usd") || "").trim(),
-    channel_id: String(data.get("channel_id") || ""),
-    tier: String(data.get("tier") || ""), allowance_usd: String(data.get("allowance_usd") || "").trim(),
-    period_days: billingFormPeriodDays(form), model_ids: selectedPickerModels("billing-plan-models"),
+  const payload = {name: String(data.get("name") || "").trim(), tier: String(data.get("tier") || ""),
+    channel_id: String(data.get("channel_id") || ""), period_days: billingFormPeriodDays(form), model_ids: selectedPickerModels("billing-plan-models"),
     min_period_count: billingPlanPeriodCount(data.get("min_period_count")), active: data.get("active") === "true", reason: billingReason(form)};
   if (!payload.name) throw new Error("请输入套餐名称。");
   if (!billingPlanChannelsReady || !payload.channel_id) throw new Error("请选择套餐渠道。");
-  billingPlanTotal(payload.price_usd, 1);
-  billingPlanTotal(payload.allowance_usd, 1);
+  if (form.elements.pricing_mode.value === "amount") {
+    payload.amount_tiers = readBillingPlanAmountTiers();
+  } else {
+    payload.price_usd = String(data.get("price_usd") || "").trim();
+    payload.allowance_usd = String(data.get("allowance_usd") || "").trim();
+    billingPlanTotal(payload.price_usd, 1);
+    billingPlanTotal(payload.allowance_usd, 1);
+  }
 
   if (billingPlanEdit) payload.version = billingPlanEdit.version;
   billingPlanOperation = makeBillingPlanOperation("plan", `/admin/billing/plans${billingPlanEdit ? `/${encodeURIComponent(billingPlanEdit.id)}` : ""}`,
@@ -6596,10 +6700,12 @@ async function executeBillingPlanOperation(operation) {
     if (operation.method !== "DELETE" && (!plan?.id || (operation.kind !== "plan" && (!result?.subscription || typeof result.total_usd !== "string" || typeof result.balance_usd !== "string")))) {
       throw new Error("返回结果不完整，无法确认操作是否成功。");
     }
+    const quantity = operation.kind === "purchase" ? JSON.parse(operation.body).quantity ?? 1 : 1;
+    if (quantity > 1 && result.subscriptions?.length !== quantity) throw new Error("返回的订阅数量与购买数量不符。");
     billingPlanOperation = null;
     byId(operation.kind === "plan" ? "billing-plan-dialog" : "billing-purchase-dialog").close();
     const message = operation.kind === "plan" ? "套餐已保存。已有订阅权益保持有效。"
-      : `${operation.kind === "renewal" ? "续费" : "购买订阅"}成功，已扣款 ${formatUSD(result.total_usd)}，现金余额 ${formatUSD(result.balance_usd)}。`;
+      : `${operation.kind === "renewal" ? "续费成功" : `已购买 ${quantity} 个独立订阅`}，已扣款 ${formatUSD(result.total_usd)}，现金余额 ${formatUSD(result.balance_usd)}。`;
     const refreshed = await refreshBillingPlanData();
     if (state?.user?.id === operation.userID && identityGeneration === operation.generation) billingPlanMessage(message + (refreshed ? "" : " 部分数据刷新失败，请刷新核对，已完成的操作无需重复提交。"), !refreshed);
   } catch (error) {
@@ -6634,16 +6740,25 @@ function resumeBillingPlanOperation() {
 function bindBillingPlanUI() {
   byId("billing-plan-create")?.addEventListener("click", () => openBillingPlanEditor());
   byId("billing-plan-channel-retry")?.addEventListener("click", () => loadBillingPlanChannels(billingPlanEdit));
+  byId("billing-plan-form")?.elements.pricing_mode.addEventListener("change", (event) => {
+    const form = event.currentTarget.form;
+    if (form.elements.pricing_mode.value === "amount" && !byId("billing-plan-amount-tiers").children.length) addBillingPlanTier();
+    syncBillingPlanPricing(form);
+  });
+  byId("billing-plan-add-tier")?.addEventListener("click", () => addBillingPlanTier().focus());
   byId("billing-plan-resume")?.addEventListener("click", resumeBillingPlanOperation);
   all("[data-billing-refresh]").forEach((button) => button.addEventListener("click", () => runButton(button, refreshBillingQuota, "刷新中…")));
   byId("billing-plans-refresh")?.addEventListener("click", () => runButton(byId("billing-plans-refresh"), async () => {
     billingPlanMessage();
     if (!await refreshBillingPlanData()) billingPlanMessage("部分账务或套餐数据刷新失败，请重试。");
   }));
-  byId("billing-purchase-form")?.elements.period_count.addEventListener("input", () => {
-    byId("billing-purchase-form").elements.confirmed.checked = false;
-    updateBillingPurchaseSummary();
-  });
+  const purchaseForm = byId("billing-purchase-form");
+  for (const name of ["period_count", "quantity", "amount_usd"]) {
+    purchaseForm?.elements[name].addEventListener("input", () => {
+      purchaseForm.elements.confirmed.checked = false;
+      updateBillingPurchaseSummary();
+    });
+  }
   byId("billing-plan-scope-form")?.elements.mode.addEventListener("change", syncBillingPlanScopeForm);
   byId("billing-self-use-toggle")?.addEventListener("change", () => setBillingSelfUse(byId("billing-self-use-toggle").checked));
   for (const [id, handler] of [["billing-purchase-form", submitBillingPurchase], ["billing-plan-form", submitBillingPlan], ["billing-plan-scope-form", submitBillingPlanScope]]) {
@@ -13144,6 +13259,10 @@ function marketSalesSummaryText(summary) {
   return `共 ${formatInteger(summary.count)} 笔 · ${formatInteger(summary.buyers)} 位买家 · 成交 ${formatUSD(summary.gross_usd)} · 抽成 ${formatUSD(summary.commission_usd)} · 到账 ${formatUSD(summary.net_usd)}`;
 }
 
+function marketSaleTerm(sale) {
+  return `${formatInteger(sale.quantity ?? 1)} 份 × ${formatInteger(sale.period_count)} 期`;
+}
+
 function formatCommissionRate(rate) {
   const number = Number(rate);
   return Number.isFinite(number) ? `${+(number * 100).toFixed(4)}%` : String(rate ?? "—");
@@ -13239,7 +13358,7 @@ function renderMySales() {
   body.replaceChildren(...(mySales.sales.length ? mySales.sales.map((sale) => element("tr", {},
     element("td", {text: formatDateTime(sale.created_at)}), element("td", {text: sale.plan_name}),
     element("td", {text: `买家 #${sale.buyer_number}`}), element("td", {text: marketSaleKinds[sale.kind] || sale.kind}),
-    element("td", {text: formatInteger(sale.period_count)}), element("td", {text: formatUSD(sale.gross_usd)}),
+    element("td", {text: marketSaleTerm(sale)}), element("td", {text: formatUSD(sale.gross_usd)}),
     element("td", {text: `${formatUSD(sale.commission_usd)}（${formatCommissionRate(sale.commission_rate)}）`}),
     element("td", {text: formatUSD(sale.net_usd)}))) : [element("tr", {}, element("td", {text: "还没有成交记录。", attributes: {colspan: 8}}))]));
 }
@@ -13426,9 +13545,10 @@ function renderMarketAdmin() {
   byId("market-sales-body").replaceChildren(...(sales.sales.length ? sales.sales.map((sale) => element("tr", {},
     element("td", {text: formatDateTime(sale.created_at)}), element("td", {text: sale.plan_name}),
     element("td", {text: sale.seller_name}), element("td", {text: sale.buyer_name}),
-    element("td", {text: marketSaleKinds[sale.kind] || sale.kind}), element("td", {text: formatUSD(sale.gross_usd)}),
+    element("td", {text: marketSaleKinds[sale.kind] || sale.kind}), element("td", {text: marketSaleTerm(sale)}),
+    element("td", {text: formatUSD(sale.gross_usd)}),
     element("td", {text: `${formatUSD(sale.commission_usd)}（${formatCommissionRate(sale.commission_rate)}）`}),
-    element("td", {text: formatUSD(sale.net_usd)}))) : [element("tr", {}, element("td", {text: "还没有成交记录。", attributes: {colspan: 8}}))]));
+    element("td", {text: formatUSD(sale.net_usd)}))) : [element("tr", {}, element("td", {text: "还没有成交记录。", attributes: {colspan: 9}}))]));
 }
 
 function renderMarketReview(plan) {

@@ -205,6 +205,10 @@ func prepareInformationCandidates(ctx context.Context, tx *sql.Tx, cutoff time.T
 		 WHERE ((l.request_id IS NULL AND l.created_at < $1) OR EXISTS (SELECT 1 FROM info_requests r WHERE r.request_id=l.request_id))
 		 AND NOT EXISTS (SELECT 1 FROM billing_cash_credit_lots c WHERE c.source_ledger_entry_id=l.id AND NOT EXISTS (SELECT 1 FROM info_lots x WHERE x.id=c.id))
 		 AND (l.entry_type='usage_charge' OR NOT EXISTS (SELECT 1 FROM billing_subscriptions s WHERE s.enabled AND s.current_period_id=l.subscription_period_id))
+		 AND (l.entry_type <> 'plan_purchase' OR NOT EXISTS (
+		     SELECT 1 FROM jsonb_array_elements(l.transaction_snapshot->'additional_subscriptions') copy
+		     JOIN billing_subscriptions s ON s.id=(copy->>'id')::uuid
+		     WHERE s.enabled AND s.current_period_id=(copy->>'period_id')::uuid))
 		 AND NOT EXISTS (SELECT 1 FROM billing_subscription_operation_snapshots o JOIN billing_subscriptions s ON s.id=o.subscription_id WHERE o.ledger_entry_id=l.id AND s.enabled)
 		 ORDER BY (l.request_id IS NOT NULL) DESC,l.id LIMIT ($2::bigint + (SELECT count(*) FROM billing_ledger_entries WHERE request_id IN (SELECT request_id FROM info_requests)))`,
 		`CREATE TEMP TABLE info_periods ON COMMIT DROP AS SELECT p.id FROM billing_subscription_periods p

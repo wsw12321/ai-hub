@@ -216,20 +216,20 @@ func TestModelFamilyMigrationConvertsCoveredScopesPostgresIntegration(t *testing
 	}
 	everything := subscription("everything", []string{"claude-a", "gpt-a", "gpt-b"})
 	partial := subscription("partial", []string{"gpt-a"})
-	fullPlan, err := s.CreateBillingPlan(ctx, CreateBillingPlanParams{
-		BillingWriteParams: write("full GPT plan"), Name: "GPT", PriceUSD: "1", Tier: "day", AllowanceUSD: "1",
-		MinPeriodCount: 1, Active: true, ModelIDs: []string{"gpt-a", "gpt-b"},
-	})
-	if err != nil {
-		t.Fatal(err)
+	// Build the pre-0049 catalog using the columns present at that revision.
+	legacyPlan := func(name, modelsJSON string) BillingPlan {
+		t.Helper()
+		var plan BillingPlan
+		if err := s.db.QueryRowContext(ctx, `INSERT INTO billing_plans
+			(name, price_usd, tier, allowance_usd, active, period_days, model_ids, updated_by_user_id)
+			VALUES ($1, 1, 'day', 1, true, 1, $2::jsonb, $3) RETURNING id, version`,
+			name, modelsJSON, user.ID).Scan(&plan.ID, &plan.Version); err != nil {
+			t.Fatal(err)
+		}
+		return plan
 	}
-	partialPlan, err := s.CreateBillingPlan(ctx, CreateBillingPlanParams{
-		BillingWriteParams: write("partial plan"), Name: "Partial", PriceUSD: "1", Tier: "day", AllowanceUSD: "1",
-		MinPeriodCount: 1, Active: true, ModelIDs: []string{"gpt-b"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	fullPlan := legacyPlan("GPT", `["gpt-a", "gpt-b"]`)
+	partialPlan := legacyPlan("Partial", `["gpt-b"]`)
 	group, err := s.PutGroup(ctx, PutGroupParams{
 		BillingWriteParams: write("claude group"), Name: "Claude", LimitUSD: "1", Period: "day", ModelIDs: []string{"claude-a"},
 	})
@@ -289,6 +289,9 @@ func TestModelFamilyMigrationConvertsCoveredScopesPostgresIntegration(t *testing
 	plans, err := s.ListBillingPlans(ctx, true)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(plans) != 2 {
+		t.Fatalf("migrated plans = %+v", plans)
 	}
 	for _, plan := range plans {
 		switch plan.ID {
