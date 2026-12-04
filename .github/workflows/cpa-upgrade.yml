@@ -13,8 +13,8 @@ name: cpa-upgrade
 
 on:
   schedule:
-    # 02:17 UTC, 10:17 in Beijing.
-    - cron: '17 2 * * *'
+    # 22:00 UTC, 06:00 the next morning in Beijing (cron is always UTC).
+    - cron: '0 22 * * *'
   workflow_dispatch:
     inputs:
       tag:

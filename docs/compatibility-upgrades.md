@@ -314,7 +314,7 @@ SHA-256，然后改写上面第 1 步列出的全部位置，并用仓库锁定�
 
 #### 每日自动提案
 
-`.github/workflows/cpa-upgrade.yml` 每天 02:17 UTC（北京时间 10:17）在 `main` 上运行一次上面的
+`.github/workflows/cpa-upgrade.yml` 每天北京时间 06:00（UTC 前一天 22:00）在 `main` 上运行一次上面的
 脚本，也可以在 Actions 页面手动运行并指定 tag。发现新版本时：
 
 1. 运行 `scripts.tests.test_cpa_plugin_deploy`。失败不会阻止提案，报告中会注明。
