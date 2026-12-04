@@ -154,7 +154,7 @@ func TestFundingRule5PostgresIntegration(t *testing.T) {
 		if _, err := s.db.ExecContext(ctx, `ALTER TABLE billing_plans DISABLE TRIGGER billing_plans_seller_immutable`); err != nil {
 			t.Fatal(err)
 		}
-		_, err := s.db.ExecContext(ctx, `UPDATE billing_plans SET seller_user_id=$2 WHERE id=$1`, plan.ID, seller.ID)
+		_, err := s.db.ExecContext(ctx, `UPDATE billing_plans SET seller_user_id=$2,channel_id=NULL WHERE id=$1`, plan.ID, seller.ID)
 		if _, enableErr := s.db.ExecContext(ctx, `ALTER TABLE billing_plans ENABLE TRIGGER billing_plans_seller_immutable`); enableErr != nil {
 			t.Fatal(enableErr)
 		}

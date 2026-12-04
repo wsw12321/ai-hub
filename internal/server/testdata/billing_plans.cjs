@@ -46,8 +46,15 @@ class Element {
   closest(selector) { return this.matches(selector) ? this : this.parentElement?.closest(selector) || null; }
 }
 
+const channel = {id: "standard", name: "默认渠道", is_default: true, revision: 1, families: {
+  gpt: {enabled: true, multiplier: "1"}, gemini: {enabled: true, multiplier: "1"}, claude: {enabled: true, multiplier: "1"},
+}};
+const customChannel = {...channel, id: "custom", name: "文本渠道", is_default: false, families: {
+  ...channel.families, gpt: {enabled: true, multiplier: "0.75"}, gemini: {enabled: false, multiplier: "1"},
+}};
 const plan = {id: "plan-one", name: "日常套餐", tier: "day", price_usd: "0.100000000001", allowance_usd: "20",
-  min_period_count: 2, active: true, version: 4};
+  min_period_count: 2, active: true, version: 4, channel_id: customChannel.id, channel: customChannel,
+  model_ids: ["family:gpt", "gemini-example"]};
 const subscription = {id: "sub-one", name: "日常订阅", tier: "day", period_days: 1, model_ids: ["gpt-a"], enabled: true, quota_usd: "20", remaining_usd: "7.25", period_count: 99,
   current_period_number: 4, config_version: 8, can_renew: true, plan,
   period_started_at: "2099-01-04T00:00:00Z", period_ends_at: "2099-01-05T00:00:00Z", expires_at: "2099-04-10T00:00:00Z"};
@@ -61,7 +68,7 @@ function dashboard(role = "member", sub = subscription) {
   const createForm = (id, names, dialogID) => {
     const form = node(id, "form"); form.elements = {};
     for (const name of names) {
-      const input = new Element(["active", "tier"].includes(name) ? "select" : "input");
+      const input = new Element(["active", "tier", "channel_id"].includes(name) ? "select" : "input");
       input.name = name; form.elements[name] = input; form.append(input);
     }
     const message = new Element("p"); message.className = "form-message"; form.append(message);
@@ -69,7 +76,7 @@ function dashboard(role = "member", sub = subscription) {
     return form;
   };
   const purchase = createForm("billing-purchase-form", ["period_count", "confirmed"], "billing-purchase-dialog");
-  const editor = createForm("billing-plan-form", ["name", "price_usd", "tier", "period_days", "allowance_usd", "min_period_count", "active", "reason"], "billing-plan-dialog");
+  const editor = createForm("billing-plan-form", ["name", "price_usd", "tier", "period_days", "allowance_usd", "min_period_count", "active", "reason", "channel_id"], "billing-plan-dialog");
   for (const tier of ["day", "week", "month"]) {
     const form = createForm(`billing-subscription-${tier}`, ["quota_usd", "period_count", "reason"]);
     form.className = "billing-subscription-form";
@@ -82,7 +89,11 @@ function dashboard(role = "member", sub = subscription) {
     window: {confirm: (message) => { confirmations.push(message); return true; }},
     FormData: class { constructor(form) { this.form = form; } get(name) { return this.form.elements[name]?.value ?? null; } },
     request: async (url, options) => {
-      if (!options?.method) { reads.push(url); return {plans: [structuredClone(plan)]}; }
+      if (!options?.method) {
+        reads.push(url);
+        if (url === "/admin/billing/channels") return {channels: [channel, customChannel]};
+        return {plans: [structuredClone(plan)]};
+      }
       writes.push({url, method: options.method, body: options.body});
       if (context.response) return context.response(url, options);
       return url.includes("/plans") ? structuredClone(plan) : {plan: structuredClone(plan), subscription: structuredClone(subscription), total_usd: "0.200000000002", balance_usd: "12.5", ledger: {}};
@@ -110,6 +121,16 @@ test("decimal totals and single transaction counts are exact", () => {
   for (const raw of ["0", "100", "2.5", "1e1", "-1", "01"]) assert.throws(() => page.run(`billingPlanPeriodCount(${JSON.stringify(raw)}, 2)`));
   assert.throws(() => page.run('billingPlanPeriodCount("1", 2)'));
   assert.equal(page.run('billingPlanPeriodCount("99", 2)'), 99);
+});
+
+test("only platform plan quotes display channel rates and omit closed model families", () => {
+  const page = dashboard();
+  page.open();
+  assert.match(page.node("billing-purchase-summary").textContent, /适用模型：GPT 全系.*渠道 文本渠道 · GPT 0\.75× · Gemini 关闭 · Claude 1\.0×/);
+  page.run('initialPlan.platform = false;');
+  page.open();
+  assert.match(page.node("billing-purchase-summary").textContent, /Gemini|gemini-example/);
+  assert.doesNotMatch(page.node("billing-purchase-summary").textContent, /文本渠道/);
 });
 
 test("cumulative purchased periods are preserved without imposing a 99-period total", () => {
@@ -279,27 +300,31 @@ test("a late verification response cannot reauthenticate after leaving the accou
 
 test("Owner creates inactive plans with default minimum and edits with a version and warning", async () => {
   const page = dashboard("owner");
-  page.run("openBillingPlanEditor()");
+  await page.run("openBillingPlanEditor()");
   assert.equal(page.editor.elements.min_period_count.value, "1");
   assert.equal(page.editor.elements.active.value, "false");
+  assert.equal(page.editor.elements.channel_id.value, "standard");
   Object.assign(page.editor.elements.name, {value: "新套餐"});
   page.editor.elements.price_usd.value = "1.01"; page.editor.elements.allowance_usd.value = "10";
   page.editor.elements.reason.value = "试运行";
   await page.run("submitBillingPlan()");
   assert.equal(JSON.parse(page.writes[0].body).active, false);
   assert.equal(JSON.parse(page.writes[0].body).min_period_count, 1);
+  assert.equal(JSON.parse(page.writes[0].body).channel_id, "standard");
   assert.equal(page.writes[0].method, "POST");
-  page.run("openBillingPlanEditor(initialPlan)");
+  await page.run("openBillingPlanEditor(initialPlan)");
+  assert.equal(page.editor.elements.channel_id.value, "custom");
   page.editor.elements.active.value = "false"; page.editor.elements.reason.value = "下架";
   await page.run("submitBillingPlan()");
   assert.equal(page.writes[1].method, "PUT");
   assert.equal(JSON.parse(page.writes[1].body).version, 4);
+  assert.equal(JSON.parse(page.writes[1].body).channel_id, "custom");
   assert.equal(page.confirmations.length, 0);
   assert.match(page.node("billing-plan-edit-warning").textContent, /保留已有绑定/);
 });
 
 test("uncertain Owner edits retry the original frozen fields", async () => {
-  const page = dashboard("owner"); page.run("openBillingPlanEditor(initialPlan)");
+  const page = dashboard("owner"); await page.run("openBillingPlanEditor(initialPlan)");
   page.editor.elements.reason.value = "更新价格";
   page.context.response = async () => { throw Object.assign(new Error("timeout"), {status: 503}); };
   await page.run("submitBillingPlan()");

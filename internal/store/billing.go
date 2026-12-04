@@ -588,7 +588,12 @@ func reserveBillingTx(ctx context.Context, tx *sql.Tx, params BillingReservation
 			return BillingReservation{}, err
 		}
 	}
-	sources, restricted, err := snapshotBillingFundingTx(ctx, tx, params.UserID, params.Model, params.Now, balance, cashPriority, cashCutoff, planScopes, tenantFeatures)
+	channelSchema, err := billingChannelSchema(ctx, tx)
+	if err != nil {
+		return BillingReservation{}, err
+	}
+	sources, restricted, err := snapshotBillingFundingTx(ctx, tx, params.UserID, params.Model, params.Now,
+		balance, cashPriority, cashCutoff, planScopes, tenantFeatures, channelSchema)
 	if err != nil {
 		return BillingReservation{}, err
 	}
@@ -601,7 +606,7 @@ func reserveBillingTx(ctx context.Context, tx *sql.Tx, params BillingReservation
 		}
 	}
 	if params.BillingMode != BillingModeInternalZero && len(sources) == 0 && len(groups) == 0 && len(restricted) == 0 && len(selfPool) == 0 {
-		retry, err := billingFundingRetryTx(ctx, tx, params.UserID, params.Model, params.Now)
+		retry, err := billingFundingRetryTx(ctx, tx, params.UserID, params.Model, params.Now, channelSchema)
 		if err != nil {
 			return BillingReservation{}, err
 		}
@@ -648,23 +653,35 @@ func reserveBillingTx(ctx context.Context, tx *sql.Tx, params BillingReservation
 	if err != nil {
 		return BillingReservation{}, err
 	}
-	reservation, err := scanBillingReservation(tx.QueryRowContext(ctx, `
-		INSERT INTO billing_reservations
-			(request_id, user_id, api_key_id, requested_model,
-			 input_usd_per_million, cached_input_usd_per_million, output_usd_per_million,
-			 pricing_rule_version, billing_mode, pricing_catalog_as_of, pricing_model,
-			 pricing_snapshot, cache_write_mode, requested_service_tier,
-			 day_period_id, week_period_id, month_period_id, cash_lot_cutoff, created_at, group_id, group_period_id, pricing_multiplier, funding_rule_version, ordered_funding_sources)
-		VALUES ($1,$2,$3,$4,$5::numeric,$6::numeric,$7::numeric,$8,$9,$10::date,$11,
-			$12::jsonb,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22::numeric,$24,$23::jsonb)
-		RETURNING `+billingReservationColumns,
+	channelColumn, channelValue := "", ""
+	args := []any{
 		params.RequestID, params.UserID, params.APIKeyID, params.Model,
 		valueOrNil(params.InputUSDPerMillion), valueOrNil(params.CachedInputUSDPerMillion),
 		valueOrNil(params.OutputUSDPerMillion), params.PricingRuleVersion, params.BillingMode,
 		valueOrNil(params.PricingCatalogAsOf), valueOrNil(params.PricingModel),
 		valueOrNil(string(params.PricingSnapshot)), valueOrNil(params.CacheWriteMode),
 		valueOrNil(params.RequestedServiceTier), nil, nil,
-		nil, cashCutoff, params.Now, groupID, groupPeriodID, pricingMultiplier, fundingSnapshot, ruleVersion))
+		nil, cashCutoff, params.Now, groupID, groupPeriodID, pricingMultiplier, fundingSnapshot, ruleVersion,
+	}
+	if channelSchema {
+		channelSnapshot, err := json.Marshal(fundingChannelSnapshot(sources, restricted, layers))
+		if err != nil {
+			return BillingReservation{}, err
+		}
+		channelColumn, channelValue = ", channel_snapshot", ", $25::jsonb"
+		args = append(args, channelSnapshot)
+	}
+	// #nosec G202 -- channel fragments are fixed SQL; every value is a bound parameter.
+	reservation, err := scanBillingReservation(tx.QueryRowContext(ctx, `
+		INSERT INTO billing_reservations
+			(request_id, user_id, api_key_id, requested_model,
+			 input_usd_per_million, cached_input_usd_per_million, output_usd_per_million,
+			 pricing_rule_version, billing_mode, pricing_catalog_as_of, pricing_model,
+			 pricing_snapshot, cache_write_mode, requested_service_tier,
+			 day_period_id, week_period_id, month_period_id, cash_lot_cutoff, created_at, group_id, group_period_id, pricing_multiplier, funding_rule_version, ordered_funding_sources`+channelColumn+`)
+		VALUES ($1,$2,$3,$4,$5::numeric,$6::numeric,$7::numeric,$8,$9,$10::date,$11,
+			$12::jsonb,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22::numeric,$24,$23::jsonb`+channelValue+`)
+		RETURNING `+billingReservationColumns, args...))
 	if err != nil {
 		return BillingReservation{}, mapDBError("insert billing reservation", err)
 	}
@@ -2133,6 +2150,10 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 	if reservation.State == "released" {
 		return BillingReservation{}, fmt.Errorf("settle released billing reservation: %w", ErrConflict)
 	}
+	channels, err := readFundingChannelSnapshot(ctx, tx, requestID)
+	if err != nil {
+		return BillingReservation{}, err
+	}
 	var usageRequestedAt time.Time
 	var actualModel string
 	var actualServiceTier sql.NullString
@@ -2162,9 +2183,9 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 	}
 	var decision config.PricingDecision
 	pricingFallbackReason := ""
-	var cost string
+	var costRemaining *big.Rat
 	if reservation.PricingRuleVersion == config.PricingSchemaV1 {
-		cost, err = decimal.CalculateCostWithMultiplier(inputTokens, cachedTokens, outputTokens,
+		costRemaining, err = decimal.CalculateCostExact(inputTokens, cachedTokens, outputTokens,
 			reservation.InputUSDPerMillion, reservation.CachedInputUSDPerMillion,
 			reservation.OutputUSDPerMillion, reservation.PricingMultiplier)
 	} else {
@@ -2188,14 +2209,14 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 				if !cacheWriteTTLPresent && cacheWriteTokens > 0 {
 					decision.FallbackReason = config.AppendFallbackReason(decision.FallbackReason, config.FallbackMissingCacheWriteTTL)
 				}
-				cost, err = decimal.CalculateCostV2TTLWithMultiplier(
+				costRemaining, err = decimal.CalculateCostV2TTLExact(
 					inputTokens, cachedTokens, cacheWriteTokens, cacheWrite5mTokens, cacheWrite1hTokens, outputTokens,
 					cacheWriteTTLPresent, decision.InputUSDPerMillion, decision.CachedInputUSDPerMillion,
 					decision.CacheWrite5mUSDPerMillion, decision.CacheWrite1hUSDPerMillion,
 					decision.OutputUSDPerMillion, reservation.PricingMultiplier,
 				)
 			} else {
-				cost, err = decimal.CalculateCostV2WithMultiplier(
+				costRemaining, err = decimal.CalculateCostV2Exact(
 					inputTokens, cachedTokens, cacheWriteTokens, outputTokens,
 					snapshot.Rule.CacheWriteMode, decision.InputUSDPerMillion,
 					decision.CachedInputUSDPerMillion, decision.CacheWriteUSDPerMillion,
@@ -2219,10 +2240,11 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 			return BillingReservation{}, mapDBError("record usage pricing decision", err)
 		}
 	}
-	remaining, charged := cost, "0.000000000000"
+	charged := "0.000000000000"
 	groupCharged := "0.000000000000"
 	allocationOrder := 0
-	if reservation.FundingRuleVersion >= 2 && reservation.GroupPeriodID != nil && billingPositive(remaining) {
+	var channelCharges []billingChannelCharge
+	if reservation.FundingRuleVersion >= 2 && reservation.GroupPeriodID != nil && costRemaining.Sign() > 0 {
 		var available string
 		var memberLimit sql.NullString
 		if err := tx.QueryRowContext(ctx, `SELECT GREATEST(limit_usd-used_usd,0)::numeric(30,12)::text,
@@ -2234,15 +2256,15 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 		if err != nil {
 			return BillingReservation{}, err
 		}
-		groupCharged, err = billingMin(available, remaining)
-		if err != nil {
-			return BillingReservation{}, err
-		}
 		if memberRemaining != nil {
-			groupCharged, err = billingMin(groupCharged, *memberRemaining)
+			available, err = billingMin(available, *memberRemaining)
 			if err != nil {
 				return BillingReservation{}, err
 			}
+		}
+		groupCharged, err = debitBillingSource(costRemaining, available, fundingChannel{})
+		if err != nil {
+			return BillingReservation{}, err
 		}
 		if billingPositive(groupCharged) {
 			if _, err := tx.ExecContext(ctx, `UPDATE group_usage_periods
@@ -2261,17 +2283,13 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 				VALUES($1,$2,'group',$3,$4::numeric,$5)`, requestID, allocationOrder, *reservation.GroupPeriodID, groupCharged, at); err != nil {
 				return BillingReservation{}, mapDBError("record group charge allocation", err)
 			}
-			remaining, err = billingSubtract(remaining, groupCharged)
-			if err != nil {
-				return BillingReservation{}, err
-			}
 			charged = groupCharged
 		}
 	}
 	// Rule 5: restricted subscriptions that contain the serving account pay
 	// next, in billing order, each from the period bound at admission.
 	for _, layer := range rule5.subscriptions {
-		if !billingPositive(remaining) {
+		if costRemaining.Sign() == 0 {
 			break
 		}
 		var available string
@@ -2280,7 +2298,8 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 			layer.subscriptionPeriodID, layer.subscriptionID, reservation.UserID).Scan(&available); err != nil {
 			return BillingReservation{}, mapDBError("lock bound plan subscription period", err)
 		}
-		amount, err := billingMin(available, remaining)
+		channel := channels[layer.subscriptionPeriodID]
+		amount, err := debitBillingSource(costRemaining, available, channel)
 		if err != nil {
 			return BillingReservation{}, err
 		}
@@ -2297,8 +2316,8 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 			VALUES ($1,$2,'subscription',$3,$4::numeric,$5)`, requestID, allocationOrder, layer.subscriptionPeriodID, amount, at); err != nil {
 			return BillingReservation{}, mapDBError("record plan subscription charge allocation", err)
 		}
-		if remaining, err = billingSubtract(remaining, amount); err != nil {
-			return BillingReservation{}, err
+		if channel.ID != "" {
+			channelCharges = append(channelCharges, billingChannelCharge{fundingChannel: channel, AmountUSD: amount})
 		}
 		if charged, err = billingAdd(charged, amount); err != nil {
 			return BillingReservation{}, err
@@ -2314,7 +2333,7 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 	}
 	cashCharged := "0.000000000000"
 	for _, source := range sources {
-		if !billingPositive(remaining) {
+		if costRemaining.Sign() == 0 {
 			break
 		}
 		if source.SourceType != "cash" {
@@ -2327,7 +2346,8 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 			if err != nil {
 				return BillingReservation{}, mapDBError("lock bound subscription period", err)
 			}
-			amount, err := billingMin(available, remaining)
+			channel := channels[source.PeriodID]
+			amount, err := debitBillingSource(costRemaining, available, channel)
 			if err != nil {
 				return BillingReservation{}, err
 			}
@@ -2346,9 +2366,8 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 			VALUES ($1,$2,$3,$4,$5::numeric,$6)`, requestID, allocationOrder, source.SourceType, source.PeriodID, amount, at); err != nil {
 				return BillingReservation{}, mapDBError("record subscription charge allocation", err)
 			}
-			remaining, err = billingSubtract(remaining, amount)
-			if err != nil {
-				return BillingReservation{}, err
+			if channel.ID != "" {
+				channelCharges = append(channelCharges, billingChannelCharge{fundingChannel: channel, AmountUSD: amount})
 			}
 			charged, err = billingAdd(charged, amount)
 			if err != nil {
@@ -2383,10 +2402,10 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 			return BillingReservation{}, fmt.Errorf("iterate bound cash lots: %w", err)
 		}
 		for _, lot := range lots {
-			if !billingPositive(remaining) {
+			if costRemaining.Sign() == 0 {
 				break
 			}
-			amount, err := billingMin(lot.available, remaining)
+			amount, err := debitBillingSource(costRemaining, lot.available, fundingChannel{})
 			if err != nil {
 				return BillingReservation{}, err
 			}
@@ -2404,10 +2423,6 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 				VALUES ($1,$2,'cash',$3,$4::numeric,$5)`, requestID, allocationOrder, lot.id, amount, at); err != nil {
 				return BillingReservation{}, mapDBError("record cash charge allocation", err)
 			}
-			remaining, err = billingSubtract(remaining, amount)
-			if err != nil {
-				return BillingReservation{}, err
-			}
 			charged, err = billingAdd(charged, amount)
 			if err != nil {
 				return BillingReservation{}, err
@@ -2417,6 +2432,14 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 				return BillingReservation{}, err
 			}
 		}
+	}
+	remaining, err := decimal.RoundAmount(costRemaining)
+	if err != nil {
+		return BillingReservation{}, fmt.Errorf("calculate uncovered request cost: %w", err)
+	}
+	cost, err := billingAdd(charged, remaining)
+	if err != nil {
+		return BillingReservation{}, err
 	}
 	if reservation.FundingRuleVersion == 5 && rule5.selfUse {
 		// The user's own account: the cost is recorded, nothing is owed.
@@ -2438,6 +2461,16 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 	var ledgerPricingTier, ledgerContextClass, ledgerCatalog any
 	var ledgerAppliedInput, ledgerAppliedCached, ledgerAppliedCacheWrite, ledgerAppliedOutput any
 	var ledgerFallback any
+	var ledgerChannelCharges any
+	if len(channelCharges) > 0 {
+		body, err := json.Marshal(struct {
+			ChannelCharges []billingChannelCharge `json:"channel_charges"`
+		}{ChannelCharges: channelCharges})
+		if err != nil {
+			return BillingReservation{}, err
+		}
+		ledgerChannelCharges = string(body)
+	}
 	var observedWrite5m, observedWrite1h, observedTTL, appliedWrite5m, appliedWrite1h any
 	if reservation.PricingRuleVersion == config.PricingSchemaV2 {
 		observedTTL = cacheWriteTTLPresent
@@ -2475,11 +2508,11 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 			 pricing_fallback_reason, upstream_account_id, group_id, group_period_id, pricing_multiplier,
 			 group_charged_usd, personal_charged_usd,
 			 cache_write_5m_tokens, cache_write_1h_tokens, cache_write_ttl_present,
-			 applied_cache_write_5m_usd_per_million, applied_cache_write_1h_usd_per_million)
+			 applied_cache_write_5m_usd_per_million, applied_cache_write_1h_usd_per_million, transaction_snapshot)
 		VALUES ($1,'usage_charge',$2::numeric,-$3::numeric,$4::numeric,$5,$6,$7,$8,$9,
 			$2::numeric,$10::numeric,$11::numeric,'request usage charge',$12,
 			$13,$14,$15,$16,$17,$18,$19,$20,$21,$22::date,$23::numeric,$24::numeric,
-			$25::numeric,$26::numeric,$27,$28,$29,$30,$31::numeric,$32::numeric,$33::numeric,$34,$35,$36,$37::numeric,$38::numeric)`,
+			$25::numeric,$26::numeric,$27,$28,$29,$30,$31::numeric,$32::numeric,$33::numeric,$34,$35,$36,$37::numeric,$38::numeric,$39::jsonb)`,
 		reservation.UserID, cost, cashCharged, balanceAfter, requestID, reservation.Model,
 		inputTokens, cachedTokens, outputTokens, charged, remaining, at,
 		ledgerRequestedAt, ledgerActualModel, ledgerCacheWriteTokens, ledgerCacheWriteMode,
@@ -2487,7 +2520,7 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 		reservation.PricingRuleVersion, ledgerCatalog, ledgerAppliedInput, ledgerAppliedCached,
 		ledgerAppliedCacheWrite, ledgerAppliedOutput, ledgerFallback,
 		valueOrNil(upstreamAccountID.String), reservation.GroupID, reservation.GroupPeriodID, reservation.PricingMultiplier,
-		groupCharged, personalCharged, observedWrite5m, observedWrite1h, observedTTL, appliedWrite5m, appliedWrite1h); err != nil {
+		groupCharged, personalCharged, observedWrite5m, observedWrite1h, observedTTL, appliedWrite5m, appliedWrite1h, ledgerChannelCharges); err != nil {
 		return BillingReservation{}, mapDBError("record usage billing ledger", err)
 	}
 	if reservation.FundingRuleVersion == 1 && reservation.GroupPeriodID != nil {

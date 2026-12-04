@@ -16,6 +16,15 @@ import (
 // fixtures must not share a schema with unrelated historical usage tests.
 func informationIntegrationStore(t *testing.T, ctx context.Context) *Store {
 	t.Helper()
+	s := newInformationIntegrationStore(t, ctx)
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func newInformationIntegrationStore(t *testing.T, ctx context.Context) *Store {
+	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("TEST_DATABASE_URL is not set")
@@ -46,8 +55,5 @@ func informationIntegrationStore(t *testing.T, ctx context.Context) *Store {
 		}
 		_ = admin.Close()
 	})
-	if err := s.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
 	return s
 }

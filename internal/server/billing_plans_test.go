@@ -15,9 +15,10 @@ import (
 )
 
 const planTestOperationID = "550e8400-e29b-41d4-a716-446655440000"
+const planTestChannelID = "550e8400-e29b-41d4-a716-446655440002"
 const planTestPurchase = `{"operation_id":"` + planTestOperationID + `","plan_id":"plan-1","plan_version":2,"period_count":3}`
 const planTestRenewal = `{"operation_id":"` + planTestOperationID + `","plan_version":2,"subscription_config_version":7,"period_count":3}`
-const planTestCreate = `{"operation_id":"` + planTestOperationID + `","reason":"Launch offer","name":"Daily","price_usd":"1.234567","tier":"day","allowance_usd":"8.765432","model_ids":["gpt-test"]}`
+const planTestCreate = `{"operation_id":"` + planTestOperationID + `","channel_id":"` + planTestChannelID + `","reason":"Launch offer","name":"Daily","price_usd":"1.234567","tier":"day","allowance_usd":"8.765432","model_ids":["gpt-test"]}`
 
 type billingPlanTestRepository struct {
 	plans           []store.BillingPlan
@@ -76,6 +77,9 @@ func TestBillingPlanWriteRoutesEnforceBrowserSessionRecentVerificationAndOwner(t
 		{http.MethodPost, "/admin/billing/plans", true},
 		{http.MethodPut, "/admin/billing/plans/plan-1", true},
 		{http.MethodDelete, "/admin/billing/plans/plan-1", true},
+		{http.MethodPost, "/admin/billing/channels", true},
+		{http.MethodPut, "/admin/billing/channels/" + planTestChannelID, true},
+		{http.MethodDelete, "/admin/billing/channels/" + planTestChannelID, true},
 		{http.MethodPost, "/admin/billing/users/other/subscriptions", true},
 		{http.MethodPut, "/admin/billing/users/other/subscriptions/550e8400-e29b-41d4-a716-446655440001", true},
 		{http.MethodDelete, "/admin/billing/users/other/subscriptions/550e8400-e29b-41d4-a716-446655440001", true},
@@ -115,6 +119,9 @@ func TestBillingPlanWriteRoutesEnforceBrowserSessionRecentVerificationAndOwner(t
 				status, code := test.status, test.code
 				if route.ownerOnly && test.name == "verified member" {
 					status, code = http.StatusForbidden, "owner_required"
+				}
+				if strings.HasPrefix(route.path, "/admin/billing/channels") && test.name == "verified owner" {
+					code = "invalid_json"
 				}
 				w := httptest.NewRecorder()
 				s.mux.ServeHTTP(w, r)
@@ -250,12 +257,14 @@ func TestBillingPlanCreationDefaultsAndDecimalStrings(t *testing.T) {
 		t.Fatalf("create: %d %s", w.Code, w.Body)
 	}
 	p := repo.creates[0]
-	if p.MinPeriodCount != 1 || p.Active || p.ActorUserID != "self-1" || p.ActorSessionID != "session-1" || p.PriceUSD != "1.234567" || p.AllowanceUSD != "8.765432" {
+	if p.MinPeriodCount != 1 || p.Active || p.ActorUserID != "self-1" || p.ActorSessionID != "session-1" || p.PriceUSD != "1.234567" || p.AllowanceUSD != "8.765432" || p.ChannelID != planTestChannelID {
 		t.Fatalf("creation defaults/attribution: %+v", p)
 	}
 	for _, bad := range []string{
 		strings.Replace(planTestCreate, `"price_usd":"1.234567"`, `"price_usd":1.234567`, 1),
 		strings.Replace(planTestCreate, `"allowance_usd":"8.765432"`, `"allowance_usd":null`, 1),
+		strings.Replace(planTestCreate, `"channel_id":"`+planTestChannelID+`",`, "", 1),
+		strings.Replace(planTestCreate, planTestChannelID, "missing", 1),
 		strings.TrimSuffix(planTestCreate, "}") + `,"min_period_count":0}`,
 		strings.TrimSuffix(planTestCreate, "}") + `,"min_period_count":100}`,
 		strings.TrimSuffix(planTestCreate, "}") + `,"active":null}`,

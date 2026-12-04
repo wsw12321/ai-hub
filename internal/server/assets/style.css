@@ -2145,6 +2145,56 @@ code {
   gap: 1rem;
 }
 
+.billing-channel-card h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.billing-channel-rates {
+  margin: .1rem 0;
+}
+
+.billing-channel-rates div {
+  display: flex;
+  justify-content: space-between;
+  gap: .7rem;
+  padding: .55rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.billing-channel-rates dd {
+  min-width: 0;
+  margin: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.billing-channel-rates dd[data-enabled="false"] { color: var(--muted); }
+
+#billing-plan-models { min-width: 0; margin: 0; }
+
+.billing-channel-families {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+  gap: .75rem;
+}
+
+.billing-channel-family {
+  display: grid;
+  gap: .5rem;
+  min-width: 0;
+  margin: 0;
+  padding: .65rem;
+  border: 1px solid var(--line);
+  border-radius: .55rem;
+}
+
+.billing-channel-family legend { padding: 0 .25rem; }
+.billing-channel-family label { margin: 0; }
+.billing-channel-family input[type="text"] { min-width: 0; }
+#billing-channels-message[data-kind="ok"] { color: var(--success); }
+
 .billing-plan-card {
   min-width: 0;
   padding: 1rem;

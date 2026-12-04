@@ -78,6 +78,7 @@ func parseBillingPlanQuery(r *http.Request) (bool, error) {
 type billingPlanInput struct {
 	billingOperationInput
 	Name           string
+	ChannelID      string
 	PriceUSD       string
 	Tier           string
 	PeriodDays     int
@@ -92,7 +93,7 @@ func (s *Server) decodeBillingPlan(w http.ResponseWriter, r *http.Request, updat
 	var input billingPlanInput
 	fields := map[string]any{
 		"operation_id": &input.OperationID, "reason": &input.Reason,
-		"name": &input.Name, "price_usd": &input.PriceUSD,
+		"name": &input.Name, "price_usd": &input.PriceUSD, "channel_id": &input.ChannelID,
 		"tier": &input.Tier, "allowance_usd": &input.AllowanceUSD,
 		"period_days": &input.PeriodDays, "model_ids": &input.ModelIDs,
 		"min_period_count": &input.MinPeriodCount, "active": &input.Active,
@@ -103,7 +104,7 @@ func (s *Server) decodeBillingPlan(w http.ResponseWriter, r *http.Request, updat
 	if !s.decodeBillingPlanFields(w, r, fields) {
 		return input, false
 	}
-	if validateBillingOperation(input.OperationID, input.Reason) != nil ||
+	if validateBillingOperation(input.OperationID, input.Reason) != nil || !validBillingResourceID(input.ChannelID) ||
 		(input.MinPeriodCount != nil && (*input.MinPeriodCount < 1 || *input.MinPeriodCount > 99)) ||
 		(updating && (input.Version == nil || *input.Version < 1 || input.MinPeriodCount == nil || input.Active == nil)) {
 		s.billingInputError(w, r)
@@ -131,7 +132,7 @@ func (s *Server) createBillingPlan(w http.ResponseWriter, r *http.Request) {
 	plan, err := s.billingPlanStorage().CreateBillingPlan(r.Context(), store.CreateBillingPlanParams{
 		BillingWriteParams: s.billingWriteParams(r, input.OperationID, input.Reason),
 		Name:               input.Name, PriceUSD: input.PriceUSD, Tier: input.Tier, AllowanceUSD: input.AllowanceUSD,
-		PeriodDays: input.PeriodDays, ModelIDs: input.ModelIDs,
+		PeriodDays: input.PeriodDays, ModelIDs: input.ModelIDs, ChannelID: input.ChannelID,
 		MinPeriodCount: minPeriodCount, Active: active,
 	})
 	if err != nil {
@@ -150,7 +151,7 @@ func (s *Server) updateBillingPlan(w http.ResponseWriter, r *http.Request) {
 		BillingWriteParams: s.billingWriteParams(r, input.OperationID, input.Reason),
 		PlanID:             r.PathValue("plan_id"), Version: *input.Version,
 		Name: input.Name, PriceUSD: input.PriceUSD, Tier: input.Tier, AllowanceUSD: input.AllowanceUSD,
-		PeriodDays: input.PeriodDays, ModelIDs: input.ModelIDs,
+		PeriodDays: input.PeriodDays, ModelIDs: input.ModelIDs, ChannelID: input.ChannelID,
 		MinPeriodCount: *input.MinPeriodCount, Active: *input.Active,
 	})
 	if err != nil {

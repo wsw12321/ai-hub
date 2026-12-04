@@ -172,7 +172,12 @@ func (s *Store) DeleteBillingPlan(ctx context.Context, p DeleteBillingPlanParams
 			result = *snap.Plan
 			return nil
 		}
-		current, err := scanBillingPlan(tx.QueryRowContext(ctx, `SELECT `+billingPlanColumns+` FROM billing_plans WHERE id=$1 FOR UPDATE`, p.PlanID))
+		hasChannels, err := billingChannelSchema(ctx, tx)
+		if err != nil {
+			return err
+		}
+		// #nosec G202 -- the projection is fixed SQL; the ID is bound.
+		current, err := scanBillingPlanWithChannel(tx.QueryRowContext(ctx, `SELECT `+billingPlanColumnsWithChannel(hasChannels)+` FROM billing_plans WHERE id=$1 FOR UPDATE`, p.PlanID), hasChannels)
 		if err != nil {
 			return mapDBError("lock plan for deletion", err)
 		}
@@ -191,6 +196,7 @@ func (s *Store) DeleteBillingPlan(ctx context.Context, p DeleteBillingPlanParams
 		if err != nil {
 			return mapDBError("delete billing plan", err)
 		}
+		result.Channel, result.ChannelID = current.Channel, current.ChannelID
 		if _, err := tx.ExecContext(ctx, `UPDATE billing_subscriptions SET plan_id=NULL,plan_version=NULL,config_version=nextval('billing_subscription_config_versions') WHERE plan_id=$1`, p.PlanID); err != nil {
 			return mapDBError("detach deleted plan subscriptions", err)
 		}

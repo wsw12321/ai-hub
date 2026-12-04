@@ -215,10 +215,13 @@ test("members neither load settings nor submit writes", async () => {
   assert.equal(ui.run('ownerOnlySections.has("model-multipliers")'), true);
 });
 
-test("ledger displays request multiplier with legacy fallback", () => {
+test("ledger displays model and channel snapshots with a legacy fallback", () => {
   const ui = dashboard();
-  ui.run('renderBillingLedger({ledger_entries: [{entry_type:"usage", request_id:"request", model:"gpt-example", pricing_multiplier:"0.750000000000", amount_usd:"0.000000000001"}]})');
-  assert.match(ui.nodes.get("billing-ledger-rows").textContent, /请求倍率：0.75/);
+  ui.run('renderBillingLedger({ledger_entries: [{entry_type:"usage", request_id:"request", model:"gpt-example", pricing_multiplier:"0.750000000000", amount_usd:"0.000000000001", transaction_snapshot:{channel_charges:[{channel_id:"default", channel_name:"默认渠道", multiplier:"1.250000000000", amount_usd:"0.000000000001"}, {channel_id:"", channel_name:"现金余额", multiplier:"1", amount_usd:"0.01"}]}}]})');
+  assert.match(ui.nodes.get("billing-ledger-rows").textContent, /模型倍率 0\.75×/);
+  assert.match(ui.nodes.get("billing-ledger-rows").textContent, /渠道 默认渠道 · 1\.25× · US\$0\.000000000001/);
+  assert.doesNotMatch(ui.nodes.get("billing-ledger-rows").textContent, /渠道 现金余额/);
   ui.run('renderBillingLedger({ledger_entries: [{entry_type:"usage", request_id:"legacy", model:"gpt-example", amount_usd:"1"}]})');
-  assert.match(ui.nodes.get("billing-ledger-rows").textContent, /请求倍率：1.0/);
+  assert.match(ui.nodes.get("billing-ledger-rows").textContent, /模型倍率 1\.0×/);
+  assert.doesNotMatch(ui.nodes.get("billing-ledger-rows").textContent, /渠道 默认渠道/);
 });

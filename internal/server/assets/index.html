@@ -166,6 +166,7 @@
           <a href="#usage" data-view="usage"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3v18h17M8 16v-4m5 4V7m5 9V4"/></svg>使用统计</a>
           <a href="#billing" data-view="billing"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 9h18m-5 6h2"/></svg>额度与订阅</a>
           <a href="#plans" data-view="plans"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM4 9h16M9 9v11"/></svg>套餐</a>
+          <a href="#billing-channels" data-view="billing-channels" class="owner-only hidden"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h5m5 0h6M4 12h10m5 0h1M4 18h2m5 0h9"/><circle cx="11.5" cy="6" r="2.5"/><circle cx="16.5" cy="12" r="2.5"/><circle cx="8.5" cy="18" r="2.5"/></svg>渠道管理</a>
           <a href="#model-pricing" data-view="model-pricing" class="owner-only hidden"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM4 10h16M10 5v14M15 10v9"/></svg>模型定价</a>
           <a href="#model-multipliers" data-view="model-multipliers" class="owner-only hidden"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>模型倍率</a>
           <a href="#groups" data-view="groups" class="owner-only hidden"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="3"/><path d="M3 21v-4a6 6 0 0 1 12 0v4M16 4a3 3 0 0 1 0 6m2 4a5 5 0 0 1 3 5v2"/></svg>群组额度</a>
@@ -668,6 +669,16 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
               <div id="billing-plans" class="billing-plan-list" aria-live="polite">正在加载套餐…</div>
             </article>
 
+          </section>
+
+          <section class="view owner-only hidden" data-section="billing-channels" aria-labelledby="billing-channels-title">
+            <div class="section-head">
+              <div><h2 id="billing-channels-title">渠道管理</h2><p>为官方套餐配置 GPT、Gemini 和 Claude 的可用性与计费倍率。</p></div>
+              <div class="actions"><button id="billing-channels-refresh" type="button" class="secondary">刷新渠道</button><button id="billing-channel-create" type="button">创建渠道</button></div>
+            </div>
+            <p class="callout" role="note">套餐扣费按基础费用 × 模型倍率 × 渠道倍率计算。默认渠道始终开放三家模型，倍率可修改。渠道配置从下一次请求起生效。</p>
+            <p id="billing-channels-message" class="form-message hidden" role="status" aria-live="polite"></p>
+            <div id="billing-channels-list" class="billing-plan-list" aria-busy="false"><p class="empty">打开页面后加载渠道。</p></div>
           </section>
 
           <section class="view hidden" data-section="billing" aria-labelledby="billing-title">
@@ -1861,7 +1872,10 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
       <label>每周期价格（USD）<input name="price_usd" required inputmode="decimal" autocomplete="off" placeholder="例如 10.00"></label>
       <label>周期<select name="tier"><option value="day">日 · 24 小时</option><option value="week">周 · 7 天</option><option value="month">月 · 31 天</option><option value="custom">自定义天数</option></select></label>
       <label>自定义周期天数<input name="period_days" type="number" min="1" max="3650" step="1" value="1"></label>
-      <div id="billing-plan-models" aria-label="套餐适用模型"></div>
+      <label id="billing-plan-channel-field">渠道<select name="channel_id" required aria-describedby="billing-plan-channel-help"></select></label>
+      <small id="billing-plan-channel-help" class="muted">套餐仅支持渠道中已开放的模型。</small>
+      <button id="billing-plan-channel-retry" class="secondary hidden" type="button">重新加载渠道</button>
+      <fieldset id="billing-plan-models" aria-label="套餐适用模型"></fieldset>
       <label>每周期额度（USD）<input name="allowance_usd" required inputmode="decimal" autocomplete="off" placeholder="例如 25.00"></label>
       <label>最低购买周期数<input name="min_period_count" type="number" required min="1" max="99" step="1" value="1"></label>
       <label>上架状态<select name="active"><option value="false">下架</option><option value="true">上架</option></select></label>
@@ -1869,6 +1883,16 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
       <label>操作原因<input name="reason" required maxlength="500" autocomplete="off"></label>
       <p class="form-message hidden" role="alert"></p>
       <div class="actions"><button type="button" class="secondary" data-close>关闭</button><button id="billing-plan-submit" type="submit">创建套餐</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="billing-channel-dialog" aria-labelledby="billing-channel-dialog-title">
+    <form id="billing-channel-form">
+      <div class="dialog-heading"><h2 id="billing-channel-dialog-title">创建渠道</h2></div>
+      <label>渠道名称<input name="name" required maxlength="120" autocomplete="off"></label>
+      <div id="billing-channel-families" class="billing-channel-families"></div>
+      <p class="form-message hidden" role="alert"></p>
+      <div class="actions"><button type="button" class="secondary" data-close>关闭</button><button type="submit" id="billing-channel-save">创建渠道</button></div>
     </form>
   </dialog>
 
