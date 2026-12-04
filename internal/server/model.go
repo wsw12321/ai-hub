@@ -10,12 +10,13 @@ import (
 	"os"
 	"strings"
 	"sync"
+
+	"github.com/wsw/codex-gateway/internal/config"
 )
 
 const (
-	maxModelPrefix             = 256 << 10
-	maxRoutingJSONNesting      = 10_000
-	maxConcurrentRequestSpools = 4
+	maxModelPrefix        = 256 << 10
+	maxRoutingJSONNesting = 10_000
 )
 
 var errModelNotFound = errors.New("valid top-level request routing was not found")
@@ -142,10 +143,20 @@ func (s *Server) prepareModelBody(w http.ResponseWriter, r *http.Request, limit 
 	return routing, body, nil
 }
 
+// requestSpoolLimit is how many request bodies the gateway holds at once
+// (GATEWAY_REQUEST_SPOOL_LIMIT). A server built without a loaded
+// configuration, as in unit tests, uses the default.
+func requestSpoolLimit(cfg config.Config) int {
+	if cfg.RequestSpoolLimit > 0 {
+		return cfg.RequestSpoolLimit
+	}
+	return config.DefaultRequestSpoolLimit
+}
+
 func (s *Server) acquireRequestSpool() (func(), error) {
 	s.spoolOnce.Do(func() {
 		if s.spoolSlots == nil {
-			s.spoolSlots = make(chan struct{}, maxConcurrentRequestSpools)
+			s.spoolSlots = make(chan struct{}, requestSpoolLimit(s.config))
 		}
 	})
 	select {

@@ -92,7 +92,7 @@ func TestLocalSupplierGatewayIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var calls atomic.Int32
+	var calls, heldDuringStream atomic.Int32
 	var noOfficial atomic.Bool
 	cpa := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -111,8 +111,19 @@ func TestLocalSupplierGatewayIntegration(t *testing.T) {
 		case "/v1/responses":
 			calls.Add(1)
 			reportAllocation(t, s, "codex", r, officialID)
-			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(w, `{"model":%q,"usage":{"input_tokens":100,"output_tokens":10,"total_tokens":110}}`, model)
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":%q,\"status\":\"in_progress\"}}\n\n", model)
+			w.(http.Flusher).Flush()
+			// Every hop has sent its body and started its response. None may
+			// keep a request spool permit for the rest of the stream.
+			deadline := time.Now().Add(5 * time.Second)
+			for len(s.spoolSlots) != 0 && time.Now().Before(deadline) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			if held := len(s.spoolSlots); held != 0 {
+				heldDuringStream.Store(int32(held))
+			}
+			fmt.Fprintf(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"model\":%q,\"status\":\"completed\",\"usage\":{\"input_tokens\":100,\"output_tokens\":10,\"total_tokens\":110}}}\n\n", model)
 		default:
 			http.NotFound(w, r)
 		}
@@ -128,6 +139,12 @@ func TestLocalSupplierGatewayIntegration(t *testing.T) {
 		r.Header.Set("Authorization", "Bearer "+caller)
 		w := httptest.NewRecorder()
 		s.Handler().ServeHTTP(w, r)
+		if held := heldDuringStream.Swap(0); held != 0 {
+			t.Fatalf("%d request spool permits held while the response streamed", held)
+		}
+		if held := len(s.spoolSlots); held != 0 {
+			t.Fatalf("%d request spool permits held after the request", held)
+		}
 		return w
 	}
 	for i := int32(1); i <= 2; i++ {

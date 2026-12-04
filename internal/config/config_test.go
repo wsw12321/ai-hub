@@ -41,6 +41,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.BodyLimit != 64<<20 {
 		t.Fatalf("unexpected body limit: %d", cfg.BodyLimit)
 	}
+	if cfg.RequestSpoolLimit != 4 {
+		t.Fatalf("unexpected request spool limit: %d", cfg.RequestSpoolLimit)
+	}
 	if cfg.RPID != "codex.example.test" {
 		t.Fatalf("unexpected RP ID: %s", cfg.RPID)
 	}
@@ -236,7 +239,44 @@ func validConfigForValidation(t *testing.T) Config {
 		KeyPepper:          make([]byte, 32), TokenPepper: make([]byte, 32),
 		APIKeyEncryptionKey: make([]byte, 32),
 		RPID:                "codex.example.test", RPOrigins: []string{"https://codex.example.test"},
-		BodyLimit: defaultBodyLimit,
+		BodyLimit: defaultBodyLimit, RequestSpoolLimit: DefaultRequestSpoolLimit,
+	}
+}
+
+func TestRequestSpoolLimitConfiguration(t *testing.T) {
+	for _, test := range []struct {
+		value string
+		want  int
+		ok    bool
+	}{
+		{"", DefaultRequestSpoolLimit, true},
+		{"1", 1, true},
+		{" 16 ", 16, true},
+		{"64", 64, true},
+		{"0", 0, false},
+		{"-1", 0, false},
+		{"65", 0, false},
+		{"four", 0, false},
+	} {
+		t.Run(test.value, func(t *testing.T) {
+			setValidLoadEnvironment(t)
+			t.Setenv("GATEWAY_REQUEST_SPOOL_LIMIT", test.value)
+			cfg, err := Load()
+			if !test.ok {
+				if err == nil || !strings.Contains(err.Error(), "GATEWAY_REQUEST_SPOOL_LIMIT") {
+					t.Fatalf("expected spool limit error, got %v", err)
+				}
+				return
+			}
+			if err != nil || cfg.RequestSpoolLimit != test.want {
+				t.Fatalf("limit=%d err=%v", cfg.RequestSpoolLimit, err)
+			}
+		})
+	}
+	cfg := validConfigForValidation(t)
+	cfg.RequestSpoolLimit = 0
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "GATEWAY_REQUEST_SPOOL_LIMIT") {
+		t.Fatalf("zero spool limit validated: %v", err)
 	}
 }
 

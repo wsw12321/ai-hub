@@ -103,6 +103,8 @@ services:
       CPA_MANAGEMENT_KEY_FILE: /run/secrets/cpa_management_key
       ANTIGRAVITY_MODEL_ROUTES_JSON: ${ANTIGRAVITY_MODEL_ROUTES_JSON:-}
       GATEWAY_BODY_LIMIT_BYTES: "67108864"
+      # Request bodies spooled to /tmp at once; size the tmpfs below with it.
+      GATEWAY_REQUEST_SPOOL_LIMIT: "${GATEWAY_REQUEST_SPOOL_LIMIT:-4}"
       LIMIT_KEY_CONCURRENT: "${LIMIT_KEY_CONCURRENT:-16}"
       LIMIT_USER_CONCURRENT: "${LIMIT_USER_CONCURRENT:-16}"
       LIMIT_GLOBAL_CONCURRENT: "${LIMIT_GLOBAL_CONCURRENT:-32}"
@@ -122,9 +124,11 @@ services:
         bind:
           create_host_path: false
     tmpfs:
-      # Four concurrent 64 MiB request spools plus one body-sized margin for
-      # filesystem/accounting overhead and cleanup overlap.
-      - /tmp:rw,noexec,nosuid,nodev,size=320m,mode=0700,uid=10001,gid=10001
+      # GATEWAY_REQUEST_SPOOL_LIMIT concurrent 64 MiB request spools plus one
+      # body-sized margin for filesystem/accounting overhead and cleanup
+      # overlap: at least (limit + 1) * 64 MiB, checked by validate-compose.sh.
+      # The default 320 MiB fits the default limit of four.
+      - /tmp:rw,noexec,nosuid,nodev,size=${GATEWAY_TMPFS_SIZE_MB:-320}m,mode=0700,uid=10001,gid=10001
     networks:
       edge_internal:
         ipv4_address: 172.28.10.3

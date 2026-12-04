@@ -21,6 +21,15 @@ const (
 	apiKeyEncryptionKeyBytes = 32
 )
 
+// Request spools bound how many generation request bodies the gateway holds
+// in temporary files at once. Each may reach the body limit, so the temporary
+// directory must hold that many full bodies (docker-compose.yml sizes the
+// gateway's /tmp tmpfs from GATEWAY_REQUEST_SPOOL_LIMIT).
+const (
+	DefaultRequestSpoolLimit = 4
+	MaxRequestSpoolLimit     = 64
+)
+
 type Limits struct {
 	KeyRPM             int
 	KeyConcurrent      int
@@ -54,6 +63,7 @@ type Config struct {
 	APIKeyEncryptionKey    []byte
 	TrustedProxy           []*net.IPNet
 	BodyLimit              int64
+	RequestSpoolLimit      int
 	SessionIdle            time.Duration
 	SessionMax             time.Duration
 	ReauthMaxAge           time.Duration
@@ -115,6 +125,7 @@ func Load() (Config, error) {
 		CPAManagementToken:     cpaManagementToken,
 		AntigravityModelRoutes: antigravityRoutes,
 		BodyLimit:              defaultBodyLimit,
+		RequestSpoolLimit:      DefaultRequestSpoolLimit,
 		SessionIdle:            12 * time.Hour,
 		SessionMax:             7 * 24 * time.Hour,
 		ReauthMaxAge:           5 * time.Minute,
@@ -177,6 +188,7 @@ func Load() (Config, error) {
 		{"LIMIT_USER_RPM", &cfg.Limits.UserRPM},
 		{"LIMIT_USER_CONCURRENT", &cfg.Limits.UserConcurrent},
 		{"LIMIT_GLOBAL_CONCURRENT", &cfg.Limits.GlobalConcurrent},
+		{"GATEWAY_REQUEST_SPOOL_LIMIT", &cfg.RequestSpoolLimit},
 	}
 	for _, item := range intValues {
 		if err := envPositiveInt(item.name, item.dst); err != nil {
@@ -259,6 +271,9 @@ func (c Config) Validate() error {
 	}
 	if c.BodyLimit <= 0 || c.BodyLimit > defaultBodyLimit {
 		return fmt.Errorf("body limit must be between 1 and %d bytes", defaultBodyLimit)
+	}
+	if c.RequestSpoolLimit < 1 || c.RequestSpoolLimit > MaxRequestSpoolLimit {
+		return fmt.Errorf("GATEWAY_REQUEST_SPOOL_LIMIT must be between 1 and %d", MaxRequestSpoolLimit)
 	}
 	return nil
 }

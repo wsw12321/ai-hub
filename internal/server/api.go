@@ -100,7 +100,7 @@ func (s *Server) proxyCodex(w http.ResponseWriter, r *http.Request, upstreamPath
 				httpx.WriteError(w, r, http.StatusRequestEntityTooLarge, "invalid_request_error", "request_too_large", "请求体超过 64 MiB 限制")
 			case errors.Is(err, errRequestBodySpoolBusy):
 				w.Header().Set("Retry-After", "1")
-				httpx.WriteError(w, r, http.StatusServiceUnavailable, "server_error", "request_spool_busy", "网关正在处理过多大型请求，请稍后重试")
+				httpx.WriteError(w, r, http.StatusServiceUnavailable, "server_error", "request_spool_busy", "网关正在处理过多请求，请稍后重试")
 			case errors.Is(err, errRequestBodySpool):
 				internalError(s, w, r, "spool request body", err)
 			default:

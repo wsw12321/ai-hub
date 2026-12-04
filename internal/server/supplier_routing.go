@@ -367,6 +367,11 @@ func (s *Server) forwardMixed(w http.ResponseWriter, r *http.Request, prepared p
 	if len(candidates) == 0 {
 		return gatewayproxy.Result{}, nil, false
 	}
+	// From here on this routing serves the request and no other path reads
+	// the body: close it, and return its spool permit, as soon as no attempt
+	// can need it, rather than when the streamed response ends.
+	replay := newMixedReplay(prepared.body)
+	defer replay.finish()
 	for _, id := range s.officialCandidates(ctx, provider) {
 		if !slices.Contains(candidates, id) {
 			candidates = append(candidates, id)
@@ -467,33 +472,41 @@ func (s *Server) forwardMixed(w http.ResponseWriter, r *http.Request, prepared p
 		delete(limits, id)
 		incoming := r.Clone(ctx)
 		incoming.ContentLength = prepared.body.replayBytes
-		incoming.Body = io.NopCloser(prepared.body.replay())
+		body, writer := replay.reader(), replay.writer(w)
+		incoming.Body = body
 		if suppliers[id] {
 			value, acquired, err := s.acquireSupplier(ctx, provider, id, prepared.model, root, limit)
 			if err != nil {
+				_ = body.Close()
 				return result, mixedUnavailable(), true
 			}
 			if !acquired {
+				_ = body.Close()
 				continue
 			}
 			result, failure = func() (result gatewayproxy.Result, failure *gatewayproxy.Failure) {
 				defer func() {
 					s.supplierRuntime.release(id, root, conversation != "" && !prepared.countTokens && !result.CompletedAt.IsZero(), failure)
 				}()
-				return s.dispatchSupplier(w, incoming, prepared, value, conversation)
+				return s.dispatchSupplier(writer, incoming, prepared, value, conversation)
 			}()
 		} else {
 			pinned := options
 			pinned.Groups = mixedOfficialScope(groups, layerOf, id)
-			result, failure = official(w, incoming, pinned)
+			result, failure = official(writer, incoming, pinned)
 		}
+		// The attempt has returned. Whatever its transport may still do with
+		// this reader in the background, no later attempt shares it.
+		_ = body.Close()
 		if failure == nil {
 			if !prepared.countTokens {
 				s.supplierRuntime.bind(bindKey, id, time.Now())
 			}
 			return result, nil, true
 		}
-		if !result.FirstByteAt.IsZero() || result.BytesOut != 0 || result.AbortStream || !mixedRetryable(failure) {
+		// Once the client response has started, another attempt would write
+		// a second response, and the body may already be closed.
+		if writer.responseStarted() || !result.FirstByteAt.IsZero() || result.BytesOut != 0 || result.AbortStream || !mixedRetryable(failure) {
 			return result, failure, true
 		}
 	}
