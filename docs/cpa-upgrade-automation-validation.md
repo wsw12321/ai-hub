@@ -23,7 +23,7 @@ CPA 上游发布频繁（2026-11-23 锁定 v8.1.1 之后的 11 天里出了 v8.1
     已定价模型。
   - 不编译、不运行上游代码。
 - **Workflow**（`.github/workflows/cpa-upgrade.yml`）
-  - 每天北京时间 06:00（22:00 UTC）在 `main` 上运行，也可手动运行。顶层权限只读；唯一的 job 拿到
+  - 每天北京时间 05:27（21:27 UTC）在 `main` 上运行，也可手动运行。顶层权限只读；唯一的 job 拿到
     `contents`、`pull-requests`、`actions` 写权限，只运行脚本、一致性测试、`git` 和 `gh`。
   - 推送 `automation/cpa-<tag>`，以 `workflow_dispatch` 启动 `ci`（`GITHUB_TOKEN` 打开的 PR
     不触发 `pull_request`），再以报告为正文打开 PR。

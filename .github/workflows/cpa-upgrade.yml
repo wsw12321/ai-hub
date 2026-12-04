@@ -13,8 +13,9 @@ name: cpa-upgrade
 
 on:
   schedule:
-    # 22:00 UTC, 06:00 the next morning in Beijing (cron is always UTC).
-    - cron: '0 22 * * *'
+    # 21:27 UTC, 05:27 the next morning in Beijing (cron is always UTC). Kept
+    # off the hour: GitHub delays or drops many scheduled runs at :00.
+    - cron: '27 21 * * *'
   workflow_dispatch:
     inputs:
       tag:
