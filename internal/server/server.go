@@ -65,6 +65,7 @@ type Server struct {
 	modelMultiplierRepo     modelMultiplierRepository
 	modelPriceRepo          modelPriceRepository
 	billingPlanRepo         billingPlanRepository
+	billingChannelRepo      billingChannelRepository
 	planScopeRepo           planScopeRepository
 	marketPlanRepo          marketPlanRepository
 	billingSubscriptionRepo billingSubscriptionRepository
@@ -271,6 +272,7 @@ func (s *Server) routes() {
 	s.mux.Handle("GET /admin/market/settings", s.requireSession(s.ownerOnly(http.HandlerFunc(s.marketplaceSettings))))
 	s.mux.Handle("PUT /admin/market/settings", s.browserOrigin(s.requireRecentVerification(s.ownerOnly(http.HandlerFunc(s.setMarketplaceSettings)))))
 	s.mux.Handle("GET /admin/billing/me", s.requireSession(http.HandlerFunc(s.billingMe)))
+	s.billingChannelRoutes()
 	s.mux.Handle("GET /admin/billing/plans", s.requireSession(http.HandlerFunc(s.billingPlans)))
 	s.mux.Handle("POST /admin/billing/plans", s.browserOrigin(s.requireRecentVerification(s.ownerOnly(http.HandlerFunc(s.createBillingPlan)))))
 	s.mux.Handle("PUT /admin/billing/plans/{plan_id}", s.browserOrigin(s.requireRecentVerification(s.ownerOnly(http.HandlerFunc(s.updateBillingPlan)))))

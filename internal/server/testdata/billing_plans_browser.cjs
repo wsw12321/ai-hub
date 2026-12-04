@@ -12,8 +12,12 @@ const owner = {id: "synthetic-owner", username: "lin", display_name: "林同学"
 const other = {id: "synthetic-other", username: "chen", display_name: "陈同学", role: "member", status: "active"};
 const session = {user: owner, recently_verified: true, login_methods: {password: true}, devices: [{id: "device", name: "测试设备", status: "active"}], projects: [], api_keys: [], passkeys: []};
 const models = [{id: "gpt-example", group: "GPT"}, {id: "gpt-extra", group: "GPT"}, {id: "gemini-example", group: "Gemini"}, {id: "claude-example", group: "Claude"}];
+const channel = {id: "default", name: "默认渠道", is_default: true, revision: 1, families: {
+  gpt: {enabled: true, multiplier: "1"}, gemini: {enabled: true, multiplier: "1"}, claude: {enabled: true, multiplier: "1"},
+}};
 const plans = [{id: "plan-one", name: "创作月卡", tier: "month", period_days: 31, price_usd: "20.000000000001", allowance_usd: "100", model_ids: ["family:claude", "family:gpt", "gemini-example"], min_period_count: 1, active: true, version: 4},
-  {id: "plan-custom", name: "十日体验", tier: "custom", period_days: 10, price_usd: "8", allowance_usd: "30", model_ids: ["gpt-example"], min_period_count: 1, active: true, version: 1}];
+  {id: "plan-custom", name: "十日体验", tier: "custom", period_days: 10, price_usd: "8", allowance_usd: "30", model_ids: ["gpt-example"], min_period_count: 1, active: true, version: 1}]
+  .map((plan) => ({...plan, channel_id: channel.id, channel}));
 let subscriptions = [{id: "sub-one", name: "已购月卡", tier: "month", period_days: 31, model_ids: ["gpt-example"], priority: 1, charge_enabled: true, enabled: true, quota_usd: "80", remaining_usd: "61.25", period_count: 3, current_period_number: 1, period_started_at: "2099-01-01T00:00:00Z", period_ends_at: "2099-02-01T00:00:00Z", expires_at: "2099-04-04T00:00:00Z", plan: plans[0], can_renew: true, config_version: 8},
   {id: "sub-two", name: "团队月卡", tier: "month", period_days: 31, model_ids: ["family:claude", "gemini-example"], priority: 2, charge_enabled: false, enabled: true, quota_usd: "50", remaining_usd: "49.000000000001", period_count: 0, current_period_number: 1, period_started_at: "2099-01-01T00:00:00Z", period_ends_at: "2099-02-01T00:00:00Z", expires_at: null, plan: null, can_renew: false, config_version: 1},
   {id: "expired", name: "已到期", enabled: true, expires_at: "2000-01-01"}, {id: "disabled", name: "已停用", enabled: false}];
@@ -52,6 +56,7 @@ async function main() {
         if (url.pathname === "/admin/model-identifications") return send({records: []});
         if (url.pathname === "/admin/state") return send(session);
         if (url.pathname === "/admin/billing/plans") return send({plans});
+        if (url.pathname === "/admin/billing/channels") return send({channels: [channel]});
         if (url.pathname === "/admin/billing/me") return send(billing());
         if (url.pathname === `/admin/billing/users/${other.id}`) return send(billing(other));
         if (url.pathname === "/admin/billing/users") return send({users: [owner, other].map((user) => ({...user, cash_balance_usd: "128"}))});
@@ -147,6 +152,7 @@ async function main() {
     await snapshot("plan-models-desktop");
     await page.locator("#billing-plan-submit").click(); await settled();
     assert.deepEqual(writes.at(-1).body.model_ids, ["family:claude", "gpt-example", "gemini-example"]); assert.equal(writes.at(-1).body.period_days, 10);
+    assert.equal(writes.at(-1).body.channel_id, channel.id);
 
     await page.evaluate(() => { location.hash = "billing"; }); await page.waitForSelector('[data-section="billing"]:visible');
     await page.locator("#billing-subscription-create").click(); await pickerReady("#billing-subscription-models");

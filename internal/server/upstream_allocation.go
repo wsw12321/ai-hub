@@ -294,7 +294,10 @@ func decodeExactJSONFields(r *http.Request, limit int64, fields map[string]any) 
 	if int64(len(body)) > limit {
 		return &http.MaxBytesError{Limit: limit}
 	}
-	decoder := json.NewDecoder(bytes.NewReader(body))
+	return decodeExactJSONObject(json.NewDecoder(bytes.NewReader(body)), fields)
+}
+
+func decodeExactJSONObject(decoder *json.Decoder, fields map[string]any) error {
 	start, err := decoder.Token()
 	if err != nil || start != json.Delim('{') {
 		return errors.New("request must be an object")

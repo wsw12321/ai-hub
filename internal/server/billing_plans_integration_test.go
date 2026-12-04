@@ -110,9 +110,43 @@ func TestBillingPlansPostgresHTTPIntegration(t *testing.T) {
 		}
 		return w
 	}
+	send(http.MethodGet, "/admin/billing/channels", nil, memberToken, http.StatusForbidden)
+	var channelCatalog struct {
+		Channels []store.BillingChannel
+	}
+	if err := json.Unmarshal(send(http.MethodGet, "/admin/billing/channels", nil, ownerToken, http.StatusOK).Body.Bytes(), &channelCatalog); err != nil {
+		t.Fatal(err)
+	}
+	if len(channelCatalog.Channels) != 1 || !channelCatalog.Channels[0].IsDefault {
+		t.Fatalf("channel catalog: %+v", channelCatalog.Channels)
+	}
+	defaultChannel := channelCatalog.Channels[0]
+	families := map[string]store.BillingChannelFamily{
+		config.ModelFamilyGPT:    {Enabled: true, Multiplier: "1.25"},
+		config.ModelFamilyGemini: {Enabled: false, Multiplier: "1"},
+		config.ModelFamilyClaude: {Enabled: true, Multiplier: "2"},
+	}
+	channelBody := map[string]any{"operation_id": uuid.NewString(), "name": "Custom", "families": families}
+	channelReply := struct{ Channel store.BillingChannel }{}
+	createChannel := send(http.MethodPost, "/admin/billing/channels", channelBody, ownerToken, http.StatusOK)
+	if err := json.Unmarshal(createChannel.Body.Bytes(), &channelReply); err != nil {
+		t.Fatal(err)
+	}
+	custom := channelReply.Channel
+	if custom.ID == "" || custom.IsDefault || custom.Families[config.ModelFamilyGemini].Enabled {
+		t.Fatalf("custom channel: %+v", custom)
+	}
+	replayedChannel := send(http.MethodPost, "/admin/billing/channels", channelBody, ownerToken, http.StatusOK)
+	if replayedChannel.Body.String() != createChannel.Body.String() {
+		t.Fatal("committed channel response changed on replay")
+	}
+	send(http.MethodDelete, "/admin/billing/channels/"+custom.ID, map[string]any{
+		"operation_id": uuid.NewString(), "revision": custom.Revision,
+	}, ownerToken, http.StatusNoContent)
 	planBody := map[string]any{
 		"operation_id": uuid.NewString(), "reason": "Integration plan launch", "name": "Daily",
 		"price_usd": "1.25", "tier": "day", "model_ids": []string{"gpt-test"}, "allowance_usd": "12", "min_period_count": 2, "active": true,
+		"channel_id": defaultChannel.ID,
 	}
 	send(http.MethodPost, "/admin/billing/plans", planBody, memberToken, http.StatusForbidden)
 	response := send(http.MethodPost, "/admin/billing/plans", planBody, ownerToken, http.StatusOK)
@@ -120,7 +154,7 @@ func TestBillingPlansPostgresHTTPIntegration(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &plan); err != nil {
 		t.Fatal(err)
 	}
-	if plan.ID == "" || plan.Version < 1 || plan.PriceUSD != "1.250000000000" {
+	if plan.ID == "" || plan.Version < 1 || plan.PriceUSD != "1.250000000000" || plan.ChannelID != defaultChannel.ID || plan.Channel == nil || !plan.Channel.IsDefault {
 		t.Fatalf("plan response: %+v", plan)
 	}
 	// Catalog membership is checked for new writes, after immutable replay.

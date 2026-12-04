@@ -22,7 +22,22 @@ type BillingFundingSource struct {
 	Priority       int    `json:"priority"`
 	PeriodDays     int    `json:"period_days,omitempty"`
 	RemainingUSD   string `json:"remaining_usd"`
+	channel        fundingChannel
 }
+
+// fundingChannel captures one official plan's channel when its period is
+// admitted. The period ID is the key in billing_reservations.channel_snapshot.
+type fundingChannel struct {
+	ID         string `json:"channel_id"`
+	Name       string `json:"channel_name"`
+	Multiplier string `json:"multiplier"`
+}
+
+const billingFundingChannelJoin = ` LEFT JOIN billing_channels bc ON bc.id=bp.channel_id`
+const billingFundingChannelFilter = ` AND (bp.id IS NULL OR bp.seller_user_id IS NOT NULL OR CASE $4
+	WHEN 'gpt' THEN bc.gpt_enabled WHEN 'gemini' THEN bc.gemini_enabled WHEN 'claude' THEN bc.claude_enabled END)`
+const billingFundingChannelColumns = `COALESCE(bc.id::text,''),COALESCE(bc.name,''),COALESCE((CASE $4
+	WHEN 'gpt' THEN bc.gpt_multiplier WHEN 'gemini' THEN bc.gemini_multiplier WHEN 'claude' THEN bc.claude_multiplier END)::text,'')`
 
 func sortBillingFundingSources(sources []BillingFundingSource) error {
 	// Validate before sorting so a malformed amount cannot silently affect order.
@@ -64,20 +79,27 @@ func sortBillingFundingSources(sources []BillingFundingSource) error {
 //
 // planScopes is false only on a schema replayed from before migration 0053
 // (upgrade tests); every subscription is then a personal source.
-func snapshotBillingFundingTx(ctx context.Context, tx *sql.Tx, userID, model string, at time.Time, balance string, cashPriority int, cashCutoff *int64, planScopes, tenantFeatures bool) ([]BillingFundingSource, []restrictedSubscription, error) {
+func snapshotBillingFundingTx(ctx context.Context, tx *sql.Tx, userID, model string, at time.Time, balance string, cashPriority int, cashCutoff *int64, planScopes, tenantFeatures, channelSchema bool) ([]BillingFundingSource, []restrictedSubscription, error) {
 	scopeColumns := `'','','all',false`
-	scopeJoins := ``
+	scopeJoins, channelFilter := "", ""
+	channelColumns := `'','',''`
+	args := []any{userID, at, config.ModelScopeKeys(model)}
 	if planScopes {
 		scopeColumns = `COALESCE(bp.id::text,''),COALESCE(bp.seller_user_id::text,''),COALESCE(sc.mode,'all'),s.third_party_acknowledged_at IS NOT NULL`
 		scopeJoins = ` LEFT JOIN billing_plans bp ON bp.id=s.source_plan_id
 		LEFT JOIN billing_plan_provider_scopes sc ON sc.plan_id=bp.id`
 	}
+	if family := config.ModelFamilyOf(model); channelSchema && family != "" {
+		scopeJoins += billingFundingChannelJoin
+		channelColumns, channelFilter = billingFundingChannelColumns, billingFundingChannelFilter
+		args = append(args, family)
+	}
 	// #nosec G202 -- the scope fragments are fixed SQL; every value is a bound parameter.
-	rows, err := tx.QueryContext(ctx, `SELECT s.id,p.id,s.priority,s.period_days,p.remaining_usd::text,`+scopeColumns+`
+	rows, err := tx.QueryContext(ctx, `SELECT s.id,p.id,s.priority,s.period_days,p.remaining_usd::text,`+scopeColumns+`,`+channelColumns+`
 		FROM billing_subscriptions s JOIN billing_subscription_periods p ON p.id=s.current_period_id`+scopeJoins+`
 		WHERE s.user_id=$1 AND s.enabled AND s.charge_enabled AND s.models_initialized
 		AND s.model_ids ?| $3::text[] AND p.closed_at IS NULL AND p.starts_at<=$2 AND p.ends_at>$2
-		AND p.remaining_usd>0 ORDER BY s.id FOR UPDATE OF s,p`, userID, at, config.ModelScopeKeys(model))
+		AND p.remaining_usd>0`+channelFilter+` ORDER BY s.id FOR UPDATE OF s,p`, args...)
 	if err != nil {
 		return nil, nil, mapDBError("read ordered billing sources", err)
 	}
@@ -89,7 +111,7 @@ func snapshotBillingFundingTx(ctx context.Context, tx *sql.Tx, userID, model str
 		var planID, sellerID, mode string
 		var thirdParty bool
 		if err := rows.Scan(&source.SubscriptionID, &source.PeriodID, &source.Priority, &source.PeriodDays, &source.RemainingUSD,
-			&planID, &sellerID, &mode, &thirdParty); err != nil {
+			&planID, &sellerID, &mode, &thirdParty, &source.channel.ID, &source.channel.Name, &source.channel.Multiplier); err != nil {
 			_ = rows.Close()
 			return nil, nil, mapDBError("scan ordered billing source", err)
 		}
@@ -136,18 +158,26 @@ func snapshotBillingFundingTx(ctx context.Context, tx *sql.Tx, userID, model str
 	return sources, restricted, nil
 }
 
-func billingFundingRetryTx(ctx context.Context, tx *sql.Tx, userID, model string, at time.Time) (time.Duration, error) {
+func billingFundingRetryTx(ctx context.Context, tx *sql.Tx, userID, model string, at time.Time, channelSchema bool) (time.Duration, error) {
 	var renewal sql.NullTime
+	channelJoins, channelFilter := "", ""
+	args := []any{userID, at, config.ModelScopeKeys(model)}
+	if family := config.ModelFamilyOf(model); channelSchema && family != "" {
+		channelJoins = ` LEFT JOIN billing_plans bp ON bp.id=s.source_plan_id` + billingFundingChannelJoin
+		channelFilter = billingFundingChannelFilter
+		args = append(args, family)
+	}
+	// #nosec G202 -- channel fragments are fixed SQL; every value is a bound parameter.
 	err := tx.QueryRowContext(ctx, `SELECT min(candidate) FROM (
 		SELECT CASE WHEN e.starts_at>$2 THEN e.starts_at
 			WHEN p.ends_at>$2 AND (e.ends_at IS NULL OR p.ends_at<e.ends_at) THEN p.ends_at END AS candidate
 		FROM billing_subscriptions s
 		JOIN billing_subscription_entitlements e ON e.subscription_id=s.id
-		LEFT JOIN billing_subscription_periods p ON p.id=s.current_period_id
+		LEFT JOIN billing_subscription_periods p ON p.id=s.current_period_id`+channelJoins+`
 		WHERE s.user_id=$1 AND s.enabled AND s.charge_enabled AND s.models_initialized
 		AND e.superseded_at IS NULL AND e.model_ids ?| $3::text[] AND e.allowance_usd>0
-		AND (e.ends_at IS NULL OR e.ends_at>$2)
-	) candidates`, userID, at, config.ModelScopeKeys(model)).Scan(&renewal)
+		AND (e.ends_at IS NULL OR e.ends_at>$2)`+channelFilter+`
+	) candidates`, args...).Scan(&renewal)
 	if err != nil {
 		return 0, mapDBError("read model-scoped billing retry time", err)
 	}

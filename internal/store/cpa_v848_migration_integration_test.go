@@ -134,13 +134,14 @@ func TestCPAV848ModelMigrationPostgresIntegration(t *testing.T) {
 	}
 	readProtected := func() map[string]string {
 		t.Helper()
-		// Later migrations run in the same Migrate call; the columns they add
-		// (0053: self_use_enabled, source_plan_id; 0056: third_party_acknowledged_at) are not part of the cutover.
+		// The same Migrate call adds self_use_enabled and source_plan_id in
+		// 0053, third_party_acknowledged_at in 0056, and channel_snapshot in 0059.
+		// Compare the fields present on both sides of the cutover.
 		rows, err := s.db.QueryContext(ctx, `SELECT key, value::text FROM jsonb_each(jsonb_build_object(
 			'key',(SELECT to_jsonb(k) FROM api_keys k WHERE id=$1),
 			'account',(SELECT to_jsonb(a) - 'self_use_enabled' FROM billing_accounts a WHERE user_id=$2),
 			'usage',(SELECT to_jsonb(u) FROM usage_requests u WHERE request_id=$3),
-			'reservation',(SELECT to_jsonb(r) FROM billing_reservations r WHERE request_id=$3),
+			'reservation',(SELECT to_jsonb(r) - 'channel_snapshot' FROM billing_reservations r WHERE request_id=$3),
 			'ledger',(SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM billing_ledger_entries l),
 			'subscriptions',(SELECT jsonb_agg(to_jsonb(b) - 'source_plan_id' - 'third_party_acknowledged_at' ORDER BY b.id) FROM billing_subscriptions b),
 			'entitlements',(SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM billing_subscription_entitlements e),
@@ -180,6 +181,11 @@ func TestCPAV848ModelMigrationPostgresIntegration(t *testing.T) {
 	// The cutover itself must not touch keys, usage, billing, scopes,
 	// multipliers or the unrelated model's configuration.
 	assertProtected("v8.0.48 migration", protectedBefore, readProtected())
+	var emptyChannelSnapshot bool
+	if err := s.db.QueryRowContext(ctx, `SELECT channel_snapshot='{}'::jsonb FROM billing_reservations
+		WHERE request_id=$1`, requestID).Scan(&emptyChannelSnapshot); err != nil || !emptyChannelSnapshot {
+		t.Fatalf("legacy reservation channel snapshot is empty = %t, err %v", emptyChannelSnapshot, err)
+	}
 	if err := s.RequireModelAccess(ctx, user.ID, retired); !errors.Is(err, ErrModelAccessUnavailable) {
 		t.Fatalf("retired model remains available: %v", err)
 	}

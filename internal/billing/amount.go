@@ -109,7 +109,7 @@ func MultiplyToAmount(left, right string) (string, error) {
 	}
 	l, _ := new(big.Rat).SetString(left)
 	r, _ := new(big.Rat).SetString(right)
-	return roundAmount(new(big.Rat).Mul(l, r))
+	return RoundAmount(new(big.Rat).Mul(l, r))
 }
 
 // CalculateCost applies the requested-model price snapshot. Cached input is a
@@ -121,14 +121,23 @@ func CalculateCost(inputTokens, cachedInputTokens, outputTokens int64, inputPric
 // CalculateCostWithMultiplier multiplies the exact base cost before the sole
 // rounding step. The input prices remain the configured base-price snapshot.
 func CalculateCostWithMultiplier(inputTokens, cachedInputTokens, outputTokens int64, inputPrice, cachedPrice, outputPrice, multiplier string) (string, error) {
+	total, err := CalculateCostExact(inputTokens, cachedInputTokens, outputTokens, inputPrice, cachedPrice, outputPrice, multiplier)
+	if err != nil {
+		return "", err
+	}
+	return RoundAmount(total)
+}
+
+// CalculateCostExact returns the model-priced cost before monetary rounding.
+func CalculateCostExact(inputTokens, cachedInputTokens, outputTokens int64, inputPrice, cachedPrice, outputPrice, multiplier string) (*big.Rat, error) {
 	if inputTokens < 0 || cachedInputTokens < 0 || outputTokens < 0 || cachedInputTokens > inputTokens {
-		return "", fmt.Errorf("invalid token counts: %w", ErrInvalidDecimal)
+		return nil, fmt.Errorf("invalid token counts: %w", ErrInvalidDecimal)
 	}
 	prices := make([]*big.Rat, 3)
 	for index, value := range []string{inputPrice, cachedPrice, outputPrice} {
 		canonical, err := ParsePrice(value)
 		if err != nil {
-			return "", fmt.Errorf("invalid price: %w", err)
+			return nil, fmt.Errorf("invalid price: %w", err)
 		}
 		parsed, _ := new(big.Rat).SetString(canonical)
 		prices[index] = parsed
@@ -138,7 +147,7 @@ func CalculateCostWithMultiplier(inputTokens, cachedInputTokens, outputTokens in
 	total.Add(total, new(big.Rat).Mul(big.NewRat(cachedInputTokens, 1), prices[1]))
 	total.Add(total, new(big.Rat).Mul(big.NewRat(outputTokens, 1), prices[2]))
 	total.Quo(total, big.NewRat(1_000_000, 1))
-	return multiplyCostAndRound(total, multiplier)
+	return multiplyCost(total, multiplier)
 }
 
 // CalculateCostV2 applies the four-price official-token-equivalent snapshot.
@@ -159,22 +168,35 @@ func CalculateCostV2WithMultiplier(
 	inputTokens, cachedInputTokens, cacheWriteTokens, outputTokens int64,
 	cacheWriteMode, inputPrice, cachedPrice, cacheWritePrice, outputPrice, multiplier string,
 ) (string, error) {
+	total, err := CalculateCostV2Exact(inputTokens, cachedInputTokens, cacheWriteTokens, outputTokens,
+		cacheWriteMode, inputPrice, cachedPrice, cacheWritePrice, outputPrice, multiplier)
+	if err != nil {
+		return "", err
+	}
+	return RoundAmount(total)
+}
+
+// CalculateCostV2Exact returns the model-priced cost before monetary rounding.
+func CalculateCostV2Exact(
+	inputTokens, cachedInputTokens, cacheWriteTokens, outputTokens int64,
+	cacheWriteMode, inputPrice, cachedPrice, cacheWritePrice, outputPrice, multiplier string,
+) (*big.Rat, error) {
 	if inputTokens < 0 || cachedInputTokens < 0 || cacheWriteTokens < 0 || outputTokens < 0 ||
 		cachedInputTokens > inputTokens {
-		return "", fmt.Errorf("invalid token counts: %w", ErrInvalidDecimal)
+		return nil, fmt.Errorf("invalid token counts: %w", ErrInvalidDecimal)
 	}
 	if cacheWriteMode != "separate" && cacheWriteMode != "included_in_input" {
-		return "", fmt.Errorf("invalid cache write mode: %w", ErrInvalidDecimal)
+		return nil, fmt.Errorf("invalid cache write mode: %w", ErrInvalidDecimal)
 	}
 	if cacheWriteMode == "separate" && cacheWriteTokens > inputTokens-cachedInputTokens {
-		return "", fmt.Errorf("invalid cache write token counts: %w", ErrInvalidDecimal)
+		return nil, fmt.Errorf("invalid cache write token counts: %w", ErrInvalidDecimal)
 	}
 	values := []string{inputPrice, cachedPrice, cacheWritePrice, outputPrice}
 	prices := make([]*big.Rat, len(values))
 	for index, value := range values {
 		canonical, err := ParsePrice(value)
 		if err != nil {
-			return "", fmt.Errorf("invalid price: %w", err)
+			return nil, fmt.Errorf("invalid price: %w", err)
 		}
 		parsed, _ := new(big.Rat).SetString(canonical)
 		prices[index] = parsed
@@ -190,19 +212,20 @@ func CalculateCostV2WithMultiplier(
 	}
 	total.Add(total, new(big.Rat).Mul(big.NewRat(outputTokens, 1), prices[3]))
 	total.Quo(total, big.NewRat(1_000_000, 1))
-	return multiplyCostAndRound(total, multiplier)
+	return multiplyCost(total, multiplier)
 }
 
-func multiplyCostAndRound(total *big.Rat, multiplier string) (string, error) {
+func multiplyCost(total *big.Rat, multiplier string) (*big.Rat, error) {
 	canonical, err := ParseMultiplier(multiplier)
 	if err != nil {
-		return "", fmt.Errorf("invalid pricing multiplier: %w", err)
+		return nil, fmt.Errorf("invalid pricing multiplier: %w", err)
 	}
 	factor, _ := new(big.Rat).SetString(canonical)
-	return roundAmount(new(big.Rat).Mul(total, factor))
+	return total.Mul(total, factor), nil
 }
 
-func roundAmount(value *big.Rat) (string, error) {
+// RoundAmount rounds a monetary amount to the ledger's twelve decimal places.
+func RoundAmount(value *big.Rat) (string, error) {
 	result := roundFixed(value, AmountScale)
 	if _, err := parseBounded(result, AmountScale, true, true); err != nil {
 		return "", fmt.Errorf("amount exceeds NUMERIC(30,12): %w", ErrInvalidDecimal)
@@ -250,24 +273,38 @@ func CalculateCostV2TTLWithMultiplier(
 	cacheWriteTTLPresent bool,
 	inputPrice, cachedPrice, cacheWrite5mPrice, cacheWrite1hPrice, outputPrice, multiplier string,
 ) (string, error) {
+	total, err := CalculateCostV2TTLExact(inputTokens, cachedInputTokens, cacheWriteTokens, cacheWrite5mTokens, cacheWrite1hTokens,
+		outputTokens, cacheWriteTTLPresent, inputPrice, cachedPrice, cacheWrite5mPrice, cacheWrite1hPrice, outputPrice, multiplier)
+	if err != nil {
+		return "", err
+	}
+	return RoundAmount(total)
+}
+
+// CalculateCostV2TTLExact returns the model-priced cost before monetary rounding.
+func CalculateCostV2TTLExact(
+	inputTokens, cachedInputTokens, cacheWriteTokens, cacheWrite5mTokens, cacheWrite1hTokens, outputTokens int64,
+	cacheWriteTTLPresent bool,
+	inputPrice, cachedPrice, cacheWrite5mPrice, cacheWrite1hPrice, outputPrice, multiplier string,
+) (*big.Rat, error) {
 	if inputTokens < 0 || cachedInputTokens < 0 || cacheWriteTokens < 0 ||
 		cacheWrite5mTokens < 0 || cacheWrite1hTokens < 0 || outputTokens < 0 ||
 		cachedInputTokens > inputTokens || cacheWriteTokens > inputTokens-cachedInputTokens {
-		return "", fmt.Errorf("invalid token counts: %w", ErrInvalidDecimal)
+		return nil, fmt.Errorf("invalid token counts: %w", ErrInvalidDecimal)
 	}
 	if cacheWriteTTLPresent {
 		if cacheWrite5mTokens > cacheWriteTokens || cacheWrite1hTokens != cacheWriteTokens-cacheWrite5mTokens {
-			return "", fmt.Errorf("invalid cache write TTL totals: %w", ErrInvalidDecimal)
+			return nil, fmt.Errorf("invalid cache write TTL totals: %w", ErrInvalidDecimal)
 		}
 	} else if cacheWrite5mTokens != 0 || cacheWrite1hTokens != 0 {
-		return "", fmt.Errorf("unobserved cache write TTL counts: %w", ErrInvalidDecimal)
+		return nil, fmt.Errorf("unobserved cache write TTL counts: %w", ErrInvalidDecimal)
 	}
 	values := []string{inputPrice, cachedPrice, cacheWrite5mPrice, cacheWrite1hPrice, outputPrice}
 	prices := make([]*big.Rat, len(values))
 	for index, value := range values {
 		canonical, err := ParsePrice(value)
 		if err != nil {
-			return "", fmt.Errorf("invalid price: %w", err)
+			return nil, fmt.Errorf("invalid price: %w", err)
 		}
 		prices[index], _ = new(big.Rat).SetString(canonical)
 	}
@@ -285,5 +322,5 @@ func CalculateCostV2TTLWithMultiplier(
 	}
 	total.Add(total, new(big.Rat).Mul(big.NewRat(outputTokens, 1), prices[4]))
 	total.Quo(total, big.NewRat(1_000_000, 1))
-	return multiplyCostAndRound(total, multiplier)
+	return multiplyCost(total, multiplier)
 }
