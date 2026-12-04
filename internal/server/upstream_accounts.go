@@ -163,11 +163,25 @@ func (s *Server) upstreamAccountsJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// tenant is set on a member's /admin/me/ route: the list then holds only the
+	// member's own accounts and none of the platform's data (unattributed usage,
+	// access lists, platform egress nodes).
+	tenant := requestTenant(r)
+
 	// Keep list-and-apply snapshots ordered within this gateway instance. Without
 	// serialization, a slower, older sidecar response could finish after a newer
-	// response and overwrite fresher availability metadata.
+	// response and overwrite fresher availability metadata. A member's list holds
+	// the lock only for the snapshot, as syncProviderAccounts does, so members
+	// cannot hold up the Claude data path with their statistics queries.
 	s.upstreamAccountSyncMu.Lock()
-	defer s.upstreamAccountSyncMu.Unlock()
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			s.upstreamAccountSyncMu.Unlock()
+		}
+	}
+	defer unlock()
 	syncCtx, cancelSync := context.WithTimeout(r.Context(), upstreamAccountSyncTimeout)
 	var remoteAccounts []gatewayproxy.UpstreamAccount
 	if client := s.accountClient(r); client != nil {
@@ -196,6 +210,9 @@ func (s *Server) upstreamAccountsJSON(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if tenant != "" {
+		unlock()
+	}
 
 	// Recheck immediately before the detail query: waiting for the serialized
 	// sidecar snapshot may have moved a boundary request beyond retention.
@@ -223,14 +240,17 @@ func (s *Server) upstreamAccountsJSON(w http.ResponseWriter, r *http.Request) {
 	for _, allocation := range allocations {
 		allocationByID[allocation.AccountID] = allocation
 	}
-	access, err := s.accountStore(r).ListUpstreamAccountAccess(r.Context())
-	if err != nil {
-		internalError(s, w, r, "list upstream account access", err)
-		return
-	}
-	accessByID := make(map[string]store.UpstreamAccountAccess, len(access))
-	for _, item := range access {
-		accessByID[item.AccountID] = item
+	// Shared and exclusive access are platform structures.
+	accessByID := map[string]store.UpstreamAccountAccess{}
+	if tenant == "" {
+		access, err := s.accountStore(r).ListUpstreamAccountAccess(r.Context())
+		if err != nil {
+			internalError(s, w, r, "list upstream account access", err)
+			return
+		}
+		for _, item := range access {
+			accessByID[item.AccountID] = item
+		}
 	}
 	var quotaGuardPercent *int
 	var quotaGuards map[string]store.UpstreamQuotaGuardState
@@ -258,7 +278,9 @@ func (s *Server) upstreamAccountsJSON(w http.ResponseWriter, r *http.Request) {
 			egressBindings[binding.AccountID] = binding
 		}
 		for _, node := range egressState.Nodes {
-			egressNames[node.ID] = node.Name
+			if tenant == "" || node.OwnerUserID == tenant {
+				egressNames[node.ID] = node.Name
+			}
 		}
 	}
 	suppliers := map[string]store.ModelSupplier{}
@@ -285,7 +307,11 @@ func (s *Server) upstreamAccountsJSON(w http.ResponseWriter, r *http.Request) {
 	for _, row := range rows {
 		usage := upstreamUsageDTO(row)
 		if row.AccountID == nil {
-			response.Unattributed = &usage
+			// The store returns this bucket only to the platform scope; a member
+			// never sees other users' unattributed usage.
+			if tenant == "" {
+				response.Unattributed = &usage
+			}
 			continue
 		}
 		allocation := allocationByID[*row.AccountID]
@@ -334,7 +360,73 @@ func (s *Server) upstreamAccountsJSON(w http.ResponseWriter, r *http.Request) {
 			ReasoningTokens: usage.ReasoningTokens, EquivalentCostUSD: usage.EquivalentCostUSD,
 		})
 	}
+	if tenant != "" {
+		s.writeTenantUpstreamAccounts(w, r, tenant, response)
+		return
+	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+// tenantUpstreamAccountDTO is one of a member's own accounts. Access is a
+// platform structure, so its fields are dropped; the Owner's suspension is
+// added because the member cannot lift it.
+type tenantUpstreamAccountDTO struct {
+	upstreamAccountDTO
+	AccessMode        string   `json:"access_mode,omitempty"`
+	AuthorizedUserIDs []string `json:"authorized_user_ids,omitempty"`
+	AdminSuspended    bool     `json:"admin_suspended"`
+}
+
+type tenantAccountsMeta struct {
+	AccountCount    int  `json:"account_count"`
+	MaxAccounts     int  `json:"max_accounts_per_user"`
+	MemberSuppliers bool `json:"member_suppliers"`
+}
+
+type tenantUpstreamAccountsResponse struct {
+	upstreamAccountsResponse
+	Accounts []tenantUpstreamAccountDTO `json:"accounts"`
+	Tenant   tenantAccountsMeta         `json:"tenant"`
+}
+
+// writeTenantUpstreamAccounts answers a member's account list in the Owner's
+// shape, plus what the member's page needs to add accounts.
+func (s *Server) writeTenantUpstreamAccounts(w http.ResponseWriter, r *http.Request, tenant string, response upstreamAccountsResponse) {
+	accounts, err := s.accountStore(r).ListUpstreamAccounts(r.Context())
+	if err != nil {
+		internalError(s, w, r, "list tenant accounts", err)
+		return
+	}
+	suspended := make(map[string]bool, len(accounts))
+	for _, account := range accounts {
+		suspended[account.ID] = account.AdminSuspended
+	}
+	count, err := s.store.CountTenantAccounts(r.Context(), tenant)
+	if err != nil {
+		internalError(s, w, r, "count tenant accounts", err)
+		return
+	}
+	settings := marketplaceFrom(r.Context())
+	result := tenantUpstreamAccountsResponse{
+		upstreamAccountsResponse: response,
+		Accounts:                 make([]tenantUpstreamAccountDTO, 0, len(response.Accounts)),
+		Tenant: tenantAccountsMeta{
+			AccountCount: count, MaxAccounts: settings.MaxAccountsPerUser,
+			MemberSuppliers: s.config.SuppliersEnabled && settings.AllowMemberSuppliers,
+		},
+	}
+	result.upstreamAccountsResponse.Accounts = nil
+	result.upstreamAccountsResponse.Unattributed = nil
+	for _, account := range response.Accounts {
+		account.AccessMode, account.AuthorizedUserIDs = "", nil
+		dto := tenantUpstreamAccountDTO{upstreamAccountDTO: account, AdminSuspended: suspended[account.ID]}
+		if dto.AdminSuspended {
+			// CPA still reports the account as active; it serves nothing.
+			dto.Status = store.UpstreamAccountStatusUnavailable
+		}
+		result.Accounts = append(result.Accounts, dto)
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func upstreamAccountSourceStatusKnown(account gatewayproxy.UpstreamAccount) bool {

@@ -113,12 +113,16 @@ func TestSellerAndBuyerPagesCarryTheirSubSlogans(t *testing.T) {
 	html := string(indexHTML)
 	seller := `<p class="page-slogan" data-page-role="seller">` + testSellerSlogan + `</p>`
 	buyer := `<p class="page-slogan" data-page-role="buyer">` + testBuyerSlogan + `</p>`
+	// Owners share these views for the platform's accounts and egress; only
+	// members see the seller slogan.
+	sharedSeller := `<p class="page-slogan member-market hidden" data-page-role="seller">` + testSellerSlogan + `</p>`
 	for section, want := range map[string]string{
-		"providers": seller,
-		"my-plans":  seller,
-		// Owners share this view for the platform egress; only members see the seller slogan.
-		"egress-servers": `<p class="page-slogan member-market hidden" data-page-role="seller">` + testSellerSlogan + `</p>`,
-		"plans":          buyer,
+		"my-plans":             seller,
+		"egress-servers":       sharedSeller,
+		"upstream-accounts":    sharedSeller,
+		"anthropic-accounts":   sharedSeller,
+		"antigravity-accounts": sharedSeller,
+		"plans":                buyer,
 	} {
 		markup := dashboardSection(t, html, section)
 		if !strings.Contains(markup, want) {
@@ -128,8 +132,8 @@ func TestSellerAndBuyerPagesCarryTheirSubSlogans(t *testing.T) {
 			t.Fatalf("%s section must carry exactly one sub-slogan", section)
 		}
 	}
-	if got := strings.Count(html, testSellerSlogan); got != 3 {
-		t.Fatalf("seller sub-slogan appears %d times, want the three seller pages", got)
+	if got := strings.Count(html, testSellerSlogan); got != 5 {
+		t.Fatalf("seller sub-slogan appears %d times, want the five seller pages", got)
 	}
 	if got := strings.Count(html, testBuyerSlogan); got != 1 {
 		t.Fatalf("buyer sub-slogan appears %d times, want only the plans page", got)

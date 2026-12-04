@@ -643,6 +643,67 @@ func TestTenantProvidersDashboardBehavior(t *testing.T) {
 	}
 }
 
+func TestMemberUpstreamAccountsDashboardBehavior(t *testing.T) {
+	t.Parallel()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for executable dashboard behavior tests")
+	}
+	command := exec.Command(node, "--test", "testdata/member_upstream_accounts_ui_test.cjs")
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("member upstream accounts dashboard behavior failed: %v\n%s", err, output)
+	}
+}
+
+// TestMemberUpstreamAccountsMarkup checks that "我的供应商" merged into the
+// member's "上游账号" page and that the platform's tools stay Owner-only.
+func TestMemberUpstreamAccountsMarkup(t *testing.T) {
+	t.Parallel()
+	html := string(indexHTML)
+	for _, gone := range []string{`data-section="providers"`, `href="#providers"`, `id="provider-add-provider"`, `id="providers-list"`, `id="providers-refresh"`} {
+		if strings.Contains(html, gone) {
+			t.Fatalf("the old providers page survives: %s", gone)
+		}
+	}
+	for _, required := range []string{
+		`<a id="nav-member-upstream" href="#upstream-accounts" data-view="upstream-accounts">`,
+		`<section id="upstream-member-add" class="upstream-member-add member-market hidden" aria-labelledby="provider-add-title">`,
+		`<p id="upstream-quota-guard-member-note" class="upstream-quota-guard-member-note muted hidden" role="note"></p>`,
+		`<a class="button secondary owner-only hidden" href="/admin/cpa/">`,
+	} {
+		if !strings.Contains(html, required) {
+			t.Fatalf("dashboard markup is missing %s", required)
+		}
+	}
+	manager := html[strings.Index(html, `<div id="upstream-account-manager">`):]
+	manager = manager[:strings.Index(manager, `<div class="upstream-account-toolbar">`)]
+	for _, id := range []string{"provider-add-form", "provider-oauth", "providers-summary", "provider-oauth-start", "provider-import-open", "provider-supplier-open", "provider-add-egress"} {
+		if !strings.Contains(manager, `id="`+id+`"`) {
+			t.Fatalf("the member's add panel lacks #%s", id)
+		}
+	}
+	antigravity := dashboardSection(t, html, "antigravity-accounts")
+	if !regexp.MustCompile(`class="[^"]*antigravity-login-help[^"]*owner-only hidden`).MatchString(antigravity) &&
+		!regexp.MustCompile(`class="[^"]*owner-only hidden[^"]*antigravity-login-help`).MatchString(antigravity) {
+		t.Fatal("the Antigravity SSH login help must be Owner-only")
+	}
+	source := string(appJS)
+	for _, required := range []string{
+		`providers: {section: "upstream-accounts", anchor: "upstream-account-manager"}`,
+		`const memberMarketSections = new Set(["egress-servers", "my-plans"]);`,
+		`if (!upstreamMemberMode()) throw new Error("该操作不适用于你的账号。");`,
+	} {
+		if !strings.Contains(source, required) {
+			t.Fatalf("dashboard script is missing %s", required)
+		}
+	}
+	for _, gone := range []string{"loadMyProviders", "renderMyProviders", "providerAccountCard"} {
+		if strings.Contains(source, gone) {
+			t.Fatalf("dashboard script still carries the old providers page: %s", gone)
+		}
+	}
+}
+
 func TestPlanScopesDashboardBehavior(t *testing.T) {
 	t.Parallel()
 	node, err := exec.LookPath("node")

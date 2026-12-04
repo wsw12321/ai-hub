@@ -199,6 +199,46 @@ func TestTenantProviderLifecyclePostgresIntegration(t *testing.T) {
 	if ids := summaryIDs(platformStore); slices.Contains(ids, shared) || !slices.Contains(ids, platformAccount) {
 		t.Fatalf("platform summary=%v", ids)
 	}
+	// Allocation statistics follow the same scope: a member's shares are among
+	// her own accounts, and a suspended account has no target share.
+	if _, err := s.db.ExecContext(ctx, `UPDATE upstream_accounts SET status='available' WHERE id = ANY($1)`,
+		[]string{shared, second, platformAccount}); err != nil {
+		t.Fatal(err)
+	}
+	targets := func(scope *Store) map[string]float64 {
+		t.Helper()
+		values, err := scope.ListUpstreamAccountAllocations(ctx, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := map[string]float64{}
+		for _, value := range values {
+			share, err := strconv.ParseFloat(value.TargetShare, 64)
+			if err != nil {
+				t.Fatalf("target share %q: %v", value.TargetShare, err)
+			}
+			result[value.AccountID] = share
+		}
+		return result
+	}
+	if got := targets(aliceStore); len(got) != 2 || got[shared] != 0.25 || got[second] != 0.75 {
+		t.Fatalf("alice allocations=%v", got)
+	}
+	if got := targets(bobStore); len(got) != 0 {
+		t.Fatalf("bob allocations=%v", got)
+	}
+	if got := targets(platformStore); got[platformAccount] <= 0 || func() bool { _, a := got[shared]; _, b := got[second]; return a || b }() {
+		t.Fatalf("platform allocations=%v", got)
+	}
+	if _, err := s.SetUpstreamAccountSuspended(ctx, SetUpstreamAccountSuspendedParams{AccountID: second, Suspended: true, Actor: ownerActor}); err != nil {
+		t.Fatal(err)
+	}
+	if got := targets(aliceStore); len(got) != 2 || got[shared] != 1 || got[second] != 0 {
+		t.Fatalf("alice allocations with a suspended account=%v", got)
+	}
+	if _, err := s.SetUpstreamAccountSuspended(ctx, SetUpstreamAccountSuspendedParams{AccountID: second, Suspended: false, Actor: ownerActor}); err != nil {
+		t.Fatal(err)
+	}
 
 	// Deleting releases the account: it leaves every path, and Bob's later
 	// login of the same upstream account claims it.

@@ -26,6 +26,7 @@ type fakeTenantCPA struct {
 	ownership      string
 	accounts       []string
 	deleted        []string
+	quotaQueries   []string
 }
 
 func (c *fakeTenantCPA) serve(w http.ResponseWriter, r *http.Request) {
@@ -49,6 +50,9 @@ func (c *fakeTenantCPA) serve(w http.ResponseWriter, r *http.Request) {
 			accounts = append(accounts, map[string]any{"id": id, "active_requests": 0})
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"sampled_at": time.Now().UTC(), "accounts": accounts})
+	case r.Method == http.MethodPost && route == "upstream-accounts/quota":
+		c.quotaQueries = append(c.quotaQueries, r.URL.Query().Get("id"))
+		_, _ = w.Write([]byte(`{"id":6,"result":{"rateLimits":{"limitId":"codex","limitName":null,"primary":{"usedPercent":40,"windowDurationMins":300,"resetsAt":1800000000},"secondary":{"usedPercent":25,"windowDurationMins":10080,"resetsAt":1800600000},"rateLimitReachedType":null},"rateLimitsByLimitId":{"codex":{"limitId":"codex","limitName":null,"primary":{"usedPercent":40,"windowDurationMins":300,"resetsAt":1800000000},"secondary":{"usedPercent":25,"windowDurationMins":10080,"resetsAt":1800600000},"rateLimitReachedType":null}},"rateLimitResetCredits":null}}`))
 	case r.Method == http.MethodPut && route == "upstream-accounts/status":
 		_ = json.NewEncoder(w).Encode(map[string]string{"id": r.URL.Query().Get("id"), "status": "unavailable", "cliproxy_status": "active",
 			"gateway_manual_status": "manual_disabled", "gateway_quota_status": "available"})
@@ -127,6 +131,7 @@ func TestTenantProvidersHTTPPostgresIntegration(t *testing.T) {
 	// The switch is off: the member routes do not exist, and the Owner never
 	// uses them.
 	f.send(t, "GET", "/admin/me/providers", nil, aliceCookie, 404)
+	f.send(t, "GET", "/admin/me/providers/codex/accounts", nil, aliceCookie, 404)
 	f.send(t, "GET", "/admin/me/egress-servers", nil, aliceCookie, 404)
 	f.send(t, "GET", "/admin/me/providers", nil, f.cookie, 403)
 	if state := invitationResponse(t, f.send(t, "GET", "/admin/state", nil, aliceCookie, 200)); state["marketplace"].(map[string]any)["enabled"] != false {
@@ -141,10 +146,18 @@ func TestTenantProvidersHTTPPostgresIntegration(t *testing.T) {
 	f.s.config.EgressControlKey = strings.Repeat("k", 32)
 	invitationResponse(t, f.send(t, "PUT", "/admin/market/settings", enable, f.cookie, 200))
 	state := invitationResponse(t, f.send(t, "GET", "/admin/state", nil, aliceCookie, 200))["marketplace"].(map[string]any)
-	if state["enabled"] != true || state["max_accounts_per_user"] != float64(2) || state["max_egress_servers_per_user"] != float64(1) {
+	if state["enabled"] != true || state["max_accounts_per_user"] != float64(2) || state["max_egress_servers_per_user"] != float64(1) ||
+		!slices.Equal(state["providers"].([]any), []any{"codex"}) {
 		t.Fatalf("member marketplace state %v", state)
 	}
 	f.send(t, "GET", "/admin/me/providers", nil, f.cookie, 403)
+	// The Owner's accounts are the platform's: the member page's routes refuse
+	// the Owner too.
+	f.send(t, "GET", "/admin/me/providers/codex/accounts", nil, f.cookie, 403)
+	f.send(t, "PUT", "/admin/me/providers/codex/accounts/c000000000000003/quota-guard", map[string]any{"limited": true}, f.cookie, 403)
+	f.send(t, "POST", "/admin/me/providers/codex/accounts/c000000000000003/rate-limits", map[string]any{"method": "account/rateLimits/read", "id": 6}, f.cookie, 403)
+	// A provider the deployment does not run has no member page.
+	f.send(t, "GET", "/admin/me/providers/anthropic/accounts", nil, aliceCookie, 404)
 
 	// Accounts arrive through logins, as the plugin's registration commits them.
 	login := func(owner, account string) {
@@ -187,11 +200,49 @@ func TestTenantProvidersHTTPPostgresIntegration(t *testing.T) {
 	if ids := listed(aliceCookie); !slices.Equal(ids, []string{aliceAccount}) {
 		t.Fatalf("alice sees %v", ids)
 	}
+	// The member's "上游账号" page lists the same accounts in the Owner's
+	// shape, without the platform's data.
+	page := func(cookie string) map[string]any {
+		t.Helper()
+		response := invitationResponse(t, f.send(t, "GET", "/admin/me/providers/codex/accounts", nil, cookie, 200))
+		if _, ok := response["unattributed"]; ok {
+			t.Fatalf("member page carries unattributed usage: %v", response)
+		}
+		if meta := response["tenant"].(map[string]any); meta["max_accounts_per_user"] != float64(2) || meta["member_suppliers"] != false {
+			t.Fatalf("tenant meta %v", meta)
+		}
+		return response
+	}
+	pageAccounts := func(cookie string) map[string]map[string]any {
+		t.Helper()
+		result := map[string]map[string]any{}
+		for _, item := range page(cookie)["accounts"].([]any) {
+			account := item.(map[string]any)
+			if _, ok := account["access_mode"]; ok {
+				t.Fatalf("member account carries access mode: %v", account)
+			}
+			result[account["id"].(string)] = account
+		}
+		return result
+	}
+	if accounts := pageAccounts(aliceCookie); len(accounts) != 1 || accounts[aliceAccount]["can_manage"] != true ||
+		accounts[aliceAccount]["admin_suspended"] != false || accounts[aliceAccount]["target_share"] == nil {
+		t.Fatalf("alice page %v", accounts)
+	}
+	if count := page(aliceCookie)["tenant"].(map[string]any)["account_count"]; count != float64(1) {
+		t.Fatalf("alice account count %v", count)
+	}
 
 	// A member manages only their own accounts; anything else does not exist.
 	member := "/admin/me/providers/codex/accounts/"
 	f.send(t, "PUT", member+aliceAccount+"/alias", map[string]any{"alias": "mine"}, aliceCookie, 200)
+	f.send(t, "PUT", member+aliceAccount+"/allocation-weight", map[string]any{"weight": 3}, aliceCookie, 200)
+	if account := pageAccounts(aliceCookie)[aliceAccount]; account["allocation_weight"] != float64(3) || account["alias"] != "mine" {
+		t.Fatalf("alice account after writes %v", account)
+	}
 	for _, id := range []string{bobAccount, platformAccount} {
+		f.send(t, "PUT", member+id+"/quota-guard", map[string]any{"limited": true}, aliceCookie, 404)
+		f.send(t, "POST", member+id+"/rate-limits", map[string]any{"method": "account/rateLimits/read", "id": 6}, aliceCookie, 404)
 		f.send(t, "PUT", member+id+"/alias", map[string]any{"alias": "theirs"}, aliceCookie, 404)
 		f.send(t, "PUT", member+id+"/concurrent-limit", map[string]any{"concurrent_limit": 2}, aliceCookie, 404)
 		f.send(t, "PUT", member+id+"/status", map[string]any{"enabled": false}, aliceCookie, 404)
@@ -204,6 +255,18 @@ func TestTenantProvidersHTTPPostgresIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.send(t, "PUT", member+aliceAccount+"/alias", map[string]any{"alias": "mine"}, aliceCookie, 200)
+	// The quota guard and the official rate limits are account checks too.
+	if guard := invitationResponse(t, f.send(t, "PUT", member+aliceAccount+"/quota-guard", map[string]any{"limited": true}, aliceCookie, 200))["quota_guard"].(map[string]any); guard["status"] != "limited" {
+		t.Fatalf("guard %v", guard)
+	}
+	if guard := pageAccounts(aliceCookie)[aliceAccount]["quota_guard"].(map[string]any); guard["status"] != "limited" {
+		t.Fatalf("listed guard %v", guard)
+	}
+	f.send(t, "PUT", member+aliceAccount+"/quota-guard", map[string]any{"limited": false}, aliceCookie, 200)
+	limits := invitationResponse(t, f.send(t, "POST", member+aliceAccount+"/rate-limits", map[string]any{"method": "account/rateLimits/read", "id": 6}, aliceCookie, 200))
+	if limits["id"] != float64(6) || limits["result"] == nil || !slices.Equal(cpa.quotaQueries, []string{aliceAccount}) {
+		t.Fatalf("rate limits %v, queries %v", limits, cpa.quotaQueries)
+	}
 	f.send(t, "PUT", member+aliceAccount+"/egress", map[string]any{"egress_server_id": nil}, aliceCookie, 403)
 	f.send(t, "DELETE", member+aliceAccount, map[string]any{}, aliceCookie, 403)
 	f.send(t, "POST", "/admin/me/providers/codex/credentials", map[string]any{}, aliceCookie, 403)
@@ -228,6 +291,9 @@ func TestTenantProvidersHTTPPostgresIntegration(t *testing.T) {
 	}
 	f.send(t, "PUT", "/admin/tenant-providers/"+platformAccount+"/suspension", map[string]any{"suspended": true}, f.cookie, 404)
 	f.send(t, "PUT", member+aliceAccount+"/status", map[string]any{"enabled": true}, aliceCookie, 409)
+	if account := pageAccounts(aliceCookie)[aliceAccount]; account["admin_suspended"] != true || account["status"] != "unavailable" || account["target_share"] != "0" {
+		t.Fatalf("suspended account on alice's page %v", account)
+	}
 	f.send(t, "PUT", "/admin/tenant-providers/"+aliceAccount+"/suspension", map[string]any{"suspended": false}, f.cookie, 200)
 
 	// Only the Owner transfers.
@@ -356,5 +422,10 @@ func TestTenantProvidersHTTPPostgresIntegration(t *testing.T) {
 	enable["enabled"], enable["revision"] = false, current["revision"]
 	f.send(t, "PUT", "/admin/market/settings", enable, f.cookie, 200)
 	f.send(t, "GET", "/admin/me/providers", nil, aliceCookie, 404)
+	f.send(t, "GET", "/admin/me/providers/codex/accounts", nil, aliceCookie, 404)
 	f.send(t, "PUT", member+bobAccount+"/alias", map[string]any{"alias": "x"}, aliceCookie, 404)
+	f.send(t, "PUT", member+bobAccount+"/quota-guard", map[string]any{"limited": false}, aliceCookie, 404)
+	if state := invitationResponse(t, f.send(t, "GET", "/admin/state", nil, aliceCookie, 200))["marketplace"].(map[string]any); state["providers"] != nil {
+		t.Fatalf("providers listed while the marketplace is off: %v", state)
+	}
 }

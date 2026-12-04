@@ -173,7 +173,7 @@
           </div>
           <div class="nav-group member-market hidden" aria-labelledby="nav-providers">
           <p id="nav-providers" class="nav-group-title">我的供应商</p>
-          <a href="#providers" data-view="providers"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6h.1M7 17h.1"/></svg>我的供应商</a>
+          <a id="nav-member-upstream" href="#upstream-accounts" data-view="upstream-accounts"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6h.1M7 17h.1m5-11h5m-5 11h5"/></svg>上游账号</a>
           <a href="#egress-servers" data-view="egress-servers"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v12H4zM8 10h8m-4 0v4m-2-2 2 2 2-2"/></svg>我的出口</a>
           <a href="#my-plans" data-view="my-plans"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v13H4zM8 7V4h8v3M9 13h6"/></svg>我的套餐</a>
           </div>
@@ -713,7 +713,7 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
             </article>
 
             <article id="billing-self-use" class="panel billing-self-use hidden" aria-labelledby="billing-self-use-title">
-              <div class="panel-heading"><div><h3 id="billing-self-use-title">自用</h3><p>请求优先使用你在“我的供应商”中添加的账号：只记录用量，不扣费。关闭后，你的账号不再为你自己服务，请求改用其他额度。</p></div></div>
+              <div class="panel-heading"><div><h3 id="billing-self-use-title">自用</h3><p>请求优先使用你在“上游账号”中添加的账号：只记录用量，不扣费。关闭后，你的账号不再为你自己服务，请求改用其他额度。</p></div></div>
               <label class="check-label"><input id="billing-self-use-toggle" type="checkbox" disabled>使用自己的供应商（免费，最先使用）</label>
               <p id="billing-self-use-message" class="form-message hidden" role="status" aria-live="polite"></p>
             </article>
@@ -1469,32 +1469,6 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
             <div id="egress-list" class="egress-list" aria-live="polite"></div>
           </section>
 
-          <section class="view hidden" data-section="providers" aria-labelledby="providers-title">
-            <div class="section-head"><div><h2 id="providers-title">我的供应商</h2><p class="page-slogan" data-page-role="seller">你出水源，我来汇流</p><p>登录或导入你自己的上游账号，或添加 API Key 供应商。账号归你所有，其他成员看不到，也不能使用。</p></div><button id="providers-refresh" type="button" class="secondary">刷新</button></div>
-            <p class="callout">现阶段只做添加与管理：自用和套餐功能开放后，这些账号才会服务请求。出口默认使用全局出口，也可以在“我的出口”中添加自己的服务器后选择。</p>
-            <p id="providers-summary" class="muted" aria-live="polite">正在加载…</p>
-            <form id="provider-add-form" class="tool-block provider-add" autocomplete="off">
-              <h3>添加账号</h3>
-              <div class="provider-add-fields">
-                <label>协议<select name="provider" id="provider-add-provider"></select></label>
-                <label>出口<select name="egress_server_id" id="provider-add-egress" class="provider-egress-select"></select></label>
-              </div>
-              <div class="actions"><button type="button" id="provider-oauth-start">授权登录</button><button type="button" id="provider-import-open" class="secondary">导入凭据</button><button type="button" id="provider-supplier-open" class="secondary hidden">添加 API Key 供应商</button></div>
-              <p class="form-message hidden" role="alert"></p>
-            </form>
-            <section id="provider-oauth" class="tool-block hidden" aria-labelledby="provider-oauth-title">
-              <h3 id="provider-oauth-title">授权登录</h3>
-              <p id="provider-oauth-status" class="muted" aria-live="polite"></p>
-              <p><a id="provider-oauth-link" href="#" target="_blank" rel="noopener noreferrer">打开授权页面</a></p>
-              <form id="provider-oauth-callback-form" autocomplete="off">
-                <label>回调地址<input name="callback" type="url" spellcheck="false" placeholder="http://localhost:1455/auth/callback?code=…" required><small>授权完成后浏览器会跳到一个打不开的本地地址，把地址栏里的完整地址粘贴到这里。</small></label>
-                <div class="actions"><button type="submit">提交回调</button><button type="button" id="provider-oauth-cancel" class="secondary">取消</button></div>
-                <p class="form-message hidden" role="alert"></p>
-              </form>
-            </section>
-            <div id="providers-list" class="provider-list" aria-live="polite"></div>
-          </section>
-
           <section class="view hidden" data-section="my-plans" aria-labelledby="my-plans-title">
             <div class="section-head"><div><h2 id="my-plans-title">我的套餐</h2><p class="page-slogan" data-page-role="seller">你出水源，我来汇流</p><p>用你自己的供应商发布套餐。提交审核、Owner 通过并上架后，其他成员可以在套餐商城购买；成交款按抽成比例扣除后记入你的现金余额。</p></div><div class="actions"><button id="my-plans-refresh" type="button" class="secondary">刷新</button><button id="my-plan-create" type="button">发布套餐</button></div></div>
             <p class="callout">修改价格、额度、周期、模型、名称或说明后要重新审核，审核期间暂停销售；修改供应商范围、上架或下架不需要审核。额度用完后超出的部分由你承担，不会扣买家的现金。你看不到买家身份。</p>
@@ -1607,7 +1581,7 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
 
           <section class="view owner-only hidden" data-section="upstream-accounts" aria-labelledby="upstream-accounts-title">
             <div class="section-head">
-              <div><h2 id="upstream-accounts-title">上游账号</h2></div>
+              <div><h2 id="upstream-accounts-title">上游账号</h2><p class="page-slogan member-market hidden" data-page-role="seller">你出水源，我来汇流</p></div>
             </div>
             <div id="upstream-account-manager">
             <div class="upstream-provider-switch" aria-label="上游服务商">
@@ -1615,6 +1589,28 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
               <a href="#antigravity-accounts" data-upstream-provider="antigravity">Antigravity</a>
               <a href="#anthropic-accounts" data-upstream-provider="anthropic">Claude 账号</a>
             </div>
+            <section id="upstream-member-add" class="upstream-member-add member-market hidden" aria-labelledby="provider-add-title">
+              <p class="muted">账号归你所有，只为你自己的请求（自用）和你发布的套餐服务，其他成员看不到。出口默认使用全局出口，也可以在“我的出口”中添加自己的服务器后选择。</p>
+              <p id="providers-summary" class="muted" aria-live="polite">正在加载…</p>
+              <form id="provider-add-form" class="tool-block provider-add" autocomplete="off">
+                <h3 id="provider-add-title">添加账号</h3>
+                <div class="provider-add-fields">
+                  <label>出口<select name="egress_server_id" id="provider-add-egress" class="provider-egress-select"></select></label>
+                </div>
+                <div class="actions"><button type="button" id="provider-oauth-start">授权登录</button><button type="button" id="provider-import-open" class="secondary">导入凭据</button><button type="button" id="provider-supplier-open" class="secondary hidden">添加 API Key 供应商</button></div>
+                <p class="form-message hidden" role="alert"></p>
+              </form>
+              <section id="provider-oauth" class="tool-block hidden" aria-labelledby="provider-oauth-title">
+                <h3 id="provider-oauth-title">授权登录</h3>
+                <p id="provider-oauth-status" class="muted" aria-live="polite"></p>
+                <p><a id="provider-oauth-link" href="#" target="_blank" rel="noopener noreferrer">打开授权页面</a></p>
+                <form id="provider-oauth-callback-form" autocomplete="off">
+                  <label>回调地址<input name="callback" type="url" spellcheck="false" placeholder="http://localhost:1455/auth/callback?code=…" required><small>授权完成后浏览器会跳到一个打不开的本地地址，把地址栏里的完整地址粘贴到这里。</small></label>
+                  <div class="actions"><button type="submit">提交回调</button><button type="button" id="provider-oauth-cancel" class="secondary">取消</button></div>
+                  <p class="form-message hidden" role="alert"></p>
+                </form>
+              </section>
+            </section>
             <div class="upstream-account-toolbar">
               <label>搜索账号<input id="upstream-account-search" type="search" placeholder="别名、名称或脱敏邮箱" autocomplete="off"></label>
               <label>账号状态<select id="upstream-account-status-filter"><option value="all">全部状态</option><option value="available">可用</option><option value="unavailable">不可用</option><option value="unknown">未知</option><option value="quota_limited">达到限额</option></select></label>
@@ -1628,6 +1624,7 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
               <p id="upstream-quota-guard-help" class="muted">全局设置，默认 5%。5 小时或周额度剩余不超过此比例时，账号标记为“达到限额”并停止分配，额度刷新 5 分钟后自动恢复为“有剩余额度”。只在账号接收请求时查询额度，同一账号至少间隔 10 分钟；余量越多查询越少。卡片上的按钮可手动切换，下一次自动查询仍按实际额度判断。</p>
               <p class="form-message hidden" role="alert"></p>
             </form>
+            <p id="upstream-quota-guard-member-note" class="upstream-quota-guard-member-note muted hidden" role="note"></p>
             <details class="upstream-management-help">
             <summary>分配、并发与额度说明</summary>
             <p id="upstream-account-control-help" class="callout" role="note">手动禁用或明确额度耗尽后，账号将持续退出分流，直到 Owner 重新启用。重新启用会清除冷却并直接恢复分流；若额度仍不足，将再次锁定。普通限流仍会在冷却后自动重试，已开始的请求不受禁用影响。</p>
@@ -1670,16 +1667,16 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
           </section>
 
           <section class="view owner-only hidden" data-section="anthropic-accounts" aria-labelledby="anthropic-accounts-title">
-            <div class="section-head"><div><h2 id="anthropic-accounts-title">Claude 账号</h2><p>管理 Claude 订阅账号的调度、权限与用量。</p></div><a class="button secondary" href="/admin/cpa/">授权与凭据管理 ↗</a></div>
+            <div class="section-head"><div><h2 id="anthropic-accounts-title">Claude 账号</h2><p class="page-slogan member-market hidden" data-page-role="seller">你出水源，我来汇流</p><p class="owner-only hidden">管理 Claude 订阅账号的调度、权限与用量。</p><p class="member-market hidden">管理你自己的 Claude 订阅账号的调度与用量。</p></div><a class="button secondary owner-only hidden" href="/admin/cpa/">授权与凭据管理 ↗</a></div>
             <div id="anthropic-account-manager-host"></div>
           </section>
 
           <section class="view owner-only hidden" data-section="antigravity-accounts" aria-labelledby="antigravity-accounts-title">
             <div class="section-head">
-              <div><h2 id="antigravity-accounts-title">上游账号</h2></div>
+              <div><h2 id="antigravity-accounts-title">上游账号</h2><p class="page-slogan member-market hidden" data-page-role="seller">你出水源，我来汇流</p></div>
             </div>
             <div id="antigravity-account-manager-host"></div>
-            <details class="panel antigravity-login-help">
+            <details class="panel antigravity-login-help owner-only hidden">
               <summary>添加或刷新 Antigravity 账号</summary>
               <p>在服务器项目目录通过 SSH 执行以下命令，并按照提示完成 Google 授权。每个账号使用不同名称；再次使用同一名称可刷新该账号。完成后点击“应用筛选”同步账号。</p>
               <pre><code>./scripts/antigravity-login.sh team-alpha

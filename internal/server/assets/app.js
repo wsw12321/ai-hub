@@ -26,13 +26,13 @@ const sectionTitles = {
   "antigravity-accounts": "上游账号",
   "anthropic-accounts": "Claude 账号",
   information: "数据维护",
-  providers: "我的供应商",
   "tenant-providers": "租户供应商",
   "my-plans": "我的套餐",
   market: "商城管理",
 };
 // API Keys now live at the bottom of the devices page; old #keys links land there.
-const sectionAliases = {keys: {section: "resources", anchor: "resources-keys"}};
+// "我的供应商" became the member's "上游账号" page.
+const sectionAliases = {keys: {section: "resources", anchor: "resources-keys"}, providers: {section: "upstream-accounts", anchor: "upstream-account-manager"}};
 const ownerOnlySections = new Set(["upstream-accounts"]);
 ownerOnlySections.add("egress-servers");
 ownerOnlySections.add("site-settings");
@@ -52,7 +52,11 @@ ownerOnlySections.add("tenant-providers");
 ownerOnlySections.add("market");
 // Members reach these while the marketplace is enabled; egress-servers then
 // lists their own nodes.
-const memberMarketSections = new Set(["providers", "egress-servers", "my-plans"]);
+const memberMarketSections = new Set(["egress-servers", "my-plans"]);
+// The upstream pages serve the Owner's platform accounts and, while the
+// marketplace is enabled, a member's own accounts of each provider the
+// deployment runs.
+const upstreamAccountSections = {"upstream-accounts": "codex", "anthropic-accounts": "anthropic", "antigravity-accounts": "antigravity"};
 const dateTimeFormatter = new Intl.DateTimeFormat("zh-CN", {
   year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
 });
@@ -215,6 +219,8 @@ let upstreamAccountSyncHealthy = false;
 let upstreamAccountListLoading = false;
 let upstreamAccountOperation = null;
 let upstreamAccountProvider = "codex";
+// The manager mode (Owner or member) the page was last set up for.
+let upstreamAccountConfiguredMode = "";
 let upstreamAccountHelp = null;
 // Session-only presentation state: never persist account edits or quota results in browser storage.
 const upstreamAccountUIStates = new Map();
@@ -1055,8 +1061,79 @@ function applyUpstreamQuotaReadings(account, provider, result, receivedAt) {
   if (detail) detail.textContent = upstreamQuotaGuardDetail(account);
 }
 
+// The manager serves the Owner's platform accounts or, while the marketplace
+// is enabled, a member's own accounts. The mode names the identity too, so a
+// change of either invalidates pending reads and writes.
+function upstreamManagerMode() {
+  if (loggingOut || !state?.user) return "";
+  if (state.user.role === "owner") return `owner:${state.user.id}`;
+  return marketplaceMember() ? `member:${state.user.id}` : "";
+}
+
+function upstreamManagerAllowed() {
+  return upstreamManagerMode() !== "";
+}
+
+function upstreamMemberMode() {
+  return upstreamManagerMode().startsWith("member:");
+}
+
+// The providers a member can manage: the ones the deployment runs.
+function memberUpstreamProviders() {
+  if (!marketplaceMember() || !Array.isArray(state?.marketplace?.providers)) return [];
+  return state.marketplace.providers.filter((provider) => ["codex", "anthropic", "antigravity"].includes(provider));
+}
+
+// The Owner's account writes need a recent verification; a member's account
+// settings need only the session, like the routes behind them.
+function upstreamManageRequest(request, current = null) {
+  return upstreamMemberMode() ? request() : sensitiveAction(request, current);
+}
+
+function upstreamSectionVisible(section) {
+  return upstreamManagerAllowed() && document.visibilityState !== "hidden" && location.hash === `#${section}`;
+}
+
 function upstreamAccountAPI(path) {
+  // A member reaches only their own routes, and only while the marketplace is on.
+  if (state?.user?.role !== "owner") {
+    if (!upstreamMemberMode()) throw new Error("该操作不适用于你的账号。");
+    return memberUpstreamAccountAPI(path, upstreamAccountProvider);
+  }
   return upstreamAccountProvider === "codex" ? path : path.replace("/admin/upstream-accounts", `/admin/${upstreamAccountProvider}-accounts`);
+}
+
+// A member reaches their own accounts under /admin/me/providers/{provider}.
+// Codex's official rate limits keep the Owner's RPC envelope at rate-limits.
+// Platform structures (access lists, owner transfer) have no member route, so
+// anything else fails closed.
+const memberUpstreamAccountActions = new Set(["status", "alias", "concurrent-limit", "allocation-weight", "quota-guard", "egress"]);
+
+function memberUpstreamAccountAPI(path, provider) {
+  const base = `/admin/me/providers/${encodeURIComponent(provider)}`;
+  const match = /^\/admin\/upstream-accounts(?:\/([^/?]+)(?:\/([^/?]+))?)?(\?.*)?$/.exec(String(path));
+  if (match && ["codex", "anthropic", "antigravity"].includes(provider)) {
+    const [, first, action, query = ""] = match;
+    if (!first) return `${base}/accounts${query}`;
+    if (first === "concurrency" && !action && !query) return `${base}/concurrency`;
+    if (action === "quota" && !query) return `${base}/accounts/${first}/rate-limits`;
+    if (memberUpstreamAccountActions.has(action) && !query) return `${base}/accounts/${first}/${action}`;
+  }
+  throw new Error("该操作不适用于你的账号。");
+}
+
+// Codex returns the official rate limits; Claude the CPA snapshot, which the
+// Owner reads through the credential page and a member through their own
+// account route.
+function upstreamQuotaPath(account, provider = upstreamAccountProvider) {
+  if (provider !== "anthropic") return upstreamAccountAPI(`/admin/upstream-accounts/${encodeURIComponent(account.id)}/quota`);
+  return upstreamMemberMode() ? `/admin/me/providers/anthropic/accounts/${encodeURIComponent(account.id)}/quota` :
+    `/admin/cpa/api/anthropic/accounts/${encodeURIComponent(account.id)}/quota`;
+}
+
+// A member's refresh and delete act on the credential itself.
+function memberUpstreamAccountPath(account, action = "") {
+  return `/admin/me/providers/${encodeURIComponent(upstreamAccountProvider)}/accounts/${encodeURIComponent(account.id)}${action ? `/${action}` : ""}`;
 }
 
 function upstreamAccountSection() {
@@ -1091,6 +1168,7 @@ function upstreamAccountRowState(id, provider = upstreamAccountProvider) {
 
 function clearUpstreamAccountUIState() {
   upstreamAccountUIStates.clear();
+  upstreamAccountConfiguredMode = "";
   upstreamAccountRequestSequence++;
   if (upstreamAccountOperation && reauthPromise) cancelReauthentication();
   upstreamAccountOperation = null;
@@ -1110,6 +1188,12 @@ function clearUpstreamAccountUIState() {
     if (node) node.textContent = "";
   }
   byId("upstream-account-no-match")?.classList.add("hidden");
+  const guardNote = byId("upstream-quota-guard-member-note");
+  if (guardNote) {
+    guardNote.textContent = "";
+    guardNote.classList.add("hidden");
+  }
+  byId("upstream-member-add")?.classList.add("hidden");
   const guardForm = byId("upstream-quota-guard-form");
   if (guardForm?.elements?.safety_percent) {
     guardForm.elements.safety_percent.value = "";
@@ -1213,6 +1297,23 @@ function bindUpstreamAccountUI() {
   bindAsync("upstream-quota-guard-form", "submit", saveUpstreamQuotaGuardSettings, "保存中…", siteSettingsIdentityCurrent);
 }
 
+// The Owner always sees every provider tab; a member sees the providers the
+// deployment runs, and the member's nav link opens the first of them.
+function syncUpstreamProviderTabs() {
+  const member = state?.user?.role !== "owner";
+  const providers = memberUpstreamProviders();
+  for (const link of all("[data-upstream-provider]")) {
+    link.classList.toggle("hidden", member && !providers.includes(link.dataset.upstreamProvider));
+  }
+  const navLink = byId("nav-member-upstream");
+  if (navLink) {
+    const first = Object.entries(upstreamAccountSections).find(([, provider]) => providers.includes(provider));
+    navLink.classList.toggle("hidden", !first);
+    navLink.setAttribute("href", `#${first ? first[0] : "upstream-accounts"}`);
+    navLink.dataset.view = first ? first[0] : "upstream-accounts";
+  }
+}
+
 // Both provider pages use the same manager, including guarded writes and reauthentication.
 // Invalidate every pending read/write before moving it to another provider's page.
 function selectUpstreamAccountProvider(section) {
@@ -1223,12 +1324,15 @@ function selectUpstreamAccountProvider(section) {
     upstreamAccountHelp = new Map(["upstream-account-control-help", "upstream-allocation-help", "upstream-concurrency-limit-help", "upstream-quota-warning"]
       .map((id) => [id, Array.from(byId(id).childNodes, (node) => node.cloneNode(true))]));
   }
-  if (provider === upstreamAccountProvider) {
+  const mode = upstreamManagerMode();
+  if (provider === upstreamAccountProvider && mode === upstreamAccountConfiguredMode) {
     captureUpstreamAccountUIState();
     restoreUpstreamAccountFilters();
     return false;
   }
   captureUpstreamAccountUIState();
+  upstreamAccountConfiguredMode = mode;
+  stopProviderOAuth();
   stopUpstreamConcurrency();
   clearUpstreamQuotaTimers();
   upstreamAccountRequestSequence++;
@@ -1264,23 +1368,41 @@ function selectUpstreamAccountProvider(section) {
     byId("upstream-concurrency-limit-help").textContent = "同一 API Key 的同一会话及其子代理按会话亲和调度。同会话重叠请求共享账号名额；无法识别会话的请求独占名额。降低上限不会中断已开始的请求。";
     byId("upstream-quota-warning").textContent = "显示 CPA 从 Claude 响应观测到的五小时、七天额度窗口和冷却状态，并标明观测时间。刷新状态只读取最新快照；未观测到的额度、重置时间和套餐显示未知。冷却后按上游逻辑自动恢复。";
   }
+  const member = mode.startsWith("member:");
+  if (member) {
+    const control = byId("upstream-account-control-help");
+    control.textContent = `${control.textContent.replace(/\s*Owner\s*/g, "你")}管理员停用的账号只能由管理员恢复。`;
+    byId("upstream-allocation-help").append(" 你的账号只为你自用和你的套餐服务；参考目标在你该协议下的账号之间计算。");
+  }
   setUpstreamAccountMessage("upstream-account-action-message");
   setUpstreamAccountMessage("upstream-account-refresh-message");
   setLocalMessage(byId("upstream-account-filter"));
   const guardForm = byId("upstream-quota-guard-form");
   if (guardForm) {
-    guardForm.classList.toggle("hidden", provider === "antigravity");
+    guardForm.classList.toggle("hidden", member || provider === "antigravity");
     setLocalMessage(guardForm);
   }
+  const guardNote = byId("upstream-quota-guard-member-note");
+  if (guardNote) {
+    guardNote.textContent = "";
+    guardNote.classList.add("hidden");
+  }
+  byId("upstream-member-add")?.classList.toggle("hidden", !member);
+  if (member) renderMemberUpstreamAdd(null);
   byId("upstream-account-period").textContent = "—";
   setQuotaFreshness("upstream-account-list-time", null);
-  byId("upstream-allocation-period").textContent = "近 24 小时费用独立于历史统计筛选；费用占比以所有已归因账号费用为分母。";
+  byId("upstream-allocation-period").textContent = upstreamAllocationPeriodText();
   byId("upstream-account-list").replaceChildren(emptyState("正在加载账号和本地统计…"));
   byId("upstream-account-unattributed")?.replaceChildren();
   const matchCount = byId("upstream-account-match-count");
   if (matchCount) matchCount.textContent = "";
   byId("upstream-account-no-match")?.classList.add("hidden");
   return true;
+}
+
+function upstreamAllocationPeriodText() {
+  return upstreamMemberMode() ? "近 24 小时费用独立于历史统计筛选；费用占比以你在该协议下全部账号的费用为分母。" :
+    "近 24 小时费用独立于历史统计筛选；费用占比以所有已归因账号费用为分母。";
 }
 
 function upstreamStatusKnown(account) {
@@ -1290,6 +1412,8 @@ function upstreamStatusKnown(account) {
 }
 
 function upstreamFinalStatus(account) {
+  // A member's account the administrator suspended serves nothing.
+  if (account?.admin_suspended === true) return "unavailable";
   if (!upstreamStatusKnown(account)) return "unknown";
   return account.status === "available" || account.status === "unavailable" ? account.status : "unknown";
 }
@@ -3011,6 +3135,7 @@ async function saveProfile(event) {
 
 function renderState(value) {
   const previousUser = state?.user;
+  const previousUpstreamMode = upstreamManagerMode();
   state = {
     ...value,
     devices: Array.isArray(value.devices) ? value.devices : [],
@@ -3045,7 +3170,7 @@ function renderState(value) {
     resetBillingChannels();
     resetModelMultipliers();
     resetModelPrices();
-    resetMyProviders();
+    resetMemberUpstreamAdd();
     resetTenantProviders();
     resetMySellerPlans();
     resetMarketAdmin();
@@ -3053,8 +3178,16 @@ function renderState(value) {
     globalUserSearch?.reset();
     recoveryUserSearch?.reset();
   }
+  // Switching the marketplace changes what the upstream page may show without
+  // a change of identity: drop everything the previous mode loaded.
+  if (previousUpstreamMode !== upstreamManagerMode() && previousUser?.id === state.user.id && previousUser?.role === state.user.role) {
+    clearUpstreamAccountUIState();
+    stopUpstreamConcurrency();
+    resetMemberUpstreamAdd();
+  }
   all(".owner-only").forEach((node) => node.classList.toggle("hidden", !owner));
   all(".member-market").forEach((node) => node.classList.toggle("hidden", !marketplaceMember()));
+  syncUpstreamProviderTabs();
   renderMarketReviewBadge();
   if (!marketplaceMember()) stopProviderOAuth();
   if (!owner && byId("global-tab").getAttribute("aria-selected") === "true") showUsageTab("personal");
@@ -9332,15 +9465,17 @@ async function loadUpstreamQuota(account, quotaBlock, container) {
   const generation = identityGeneration;
   const sequence = upstreamAccountRequestSequence;
   const current = () => provider === upstreamAccountProvider && generation === identityGeneration &&
-    sequence === upstreamAccountRequestSequence && !loggingOut && state?.user?.role === "owner" && container.isConnected;
+    sequence === upstreamAccountRequestSequence && !loggingOut && upstreamManagerAllowed() && container.isConnected;
   setLocalMessage(quotaBlock);
   clearUpstreamQuotaTimer(account.id);
   container.dataset.state = "loading";
   container.setAttribute("aria-busy", "true");
   container.replaceChildren(element("p", {className: "upstream-quota-state", text: provider === "anthropic" ? "正在读取 CPA 最新状态…" : "正在读取官方额度…"}));
   try {
-    const request = () => api(provider === "anthropic" ? `/admin/cpa/api/anthropic/accounts/${encodeURIComponent(account.id)}/quota` : upstreamAccountAPI(`/admin/upstream-accounts/${encodeURIComponent(account.id)}/quota`), {method: "POST", body: provider === "anthropic" ? "{}" : upstreamQuotaRequestBody}, current);
-    const response = provider === "anthropic" ? await sensitiveAction(request, current) : await request();
+    const request = () => api(upstreamQuotaPath(account, provider), {method: "POST", body: provider === "anthropic" ? "{}" : upstreamQuotaRequestBody}, current);
+    // The Owner's Claude snapshot goes through the credential page's guarded
+    // route; a member's own account check needs only the session.
+    const response = provider === "anthropic" && !upstreamMemberMode() ? await sensitiveAction(request, current) : await request();
     if (provider === "anthropic") {
       if (!current()) return;
       if (!response || !Array.isArray(response.windows)) throw new Error("Claude 状态快照格式异常。");
@@ -9402,23 +9537,24 @@ function syncUpstreamAccountControls() {
       renderUpstreamQuotaBars(card.querySelector(".upstream-quota-bars"), account);
       const guardButton = guardRow.querySelector(".upstream-quota-guard-button");
       const switchingGuard = upstreamAccountOperation?.id === account.id && upstreamAccountOperation.kind === "quota_guard";
-      guardButton.disabled = !account.id || guardStatus === "unknown" || upstreamAccountListLoading || Boolean(upstreamAccountOperation) || loggingOut || state?.user?.role !== "owner";
+      guardButton.disabled = !account.id || guardStatus === "unknown" || upstreamAccountListLoading || Boolean(upstreamAccountOperation) || loggingOut || !upstreamManagerAllowed();
       guardButton.textContent = switchingGuard ? "切换中…" : guardStatus === "limited" ? "恢复有剩余额度" : "设为达到限额";
       guardButton.setAttribute("aria-busy", String(switchingGuard));
     }
     const knownStatus = upstreamStatusKnown(account) && ["available", "unavailable"].includes(account.status);
     const canManage = Boolean(account.id) && account.can_manage === true && knownStatus && (upstreamAccountSyncHealthy || account.credential_kind === "supplier");
     button.disabled = !canManage || upstreamAccountListLoading || Boolean(upstreamAccountOperation) ||
-      loggingOut || state?.user?.role !== "owner";
+      loggingOut || !upstreamManagerAllowed();
+    const manageDisabled = button.disabled;
     // Gateway bindings remain editable when CPA no longer lists an account.
     const egressForm = card.querySelector(".upstream-egress-form");
-    if (egressForm) for (const control of egressForm.querySelectorAll("select, button")) control.disabled = !account.id || !egressLoaded || upstreamAccountListLoading || Boolean(upstreamAccountOperation) || loggingOut || state?.user?.role !== "owner";
+    if (egressForm) for (const control of egressForm.querySelectorAll("select, button")) control.disabled = !account.id || !egressLoaded || upstreamAccountListLoading || Boolean(upstreamAccountOperation) || loggingOut || !upstreamManagerAllowed();
     // Aliases are Gateway-owned too, so they need neither CPA nor a healthy sync.
     const aliasInput = card.querySelector(".upstream-alias-input");
     const aliasButton = card.querySelector(".upstream-alias-save");
     if (aliasInput && aliasButton) {
       const savingAlias = upstreamAccountOperation?.id === account.id && upstreamAccountOperation.kind === "alias";
-      aliasInput.disabled = aliasButton.disabled = !account.id || upstreamAccountListLoading || Boolean(upstreamAccountOperation) || loggingOut || state?.user?.role !== "owner";
+      aliasInput.disabled = aliasButton.disabled = !account.id || upstreamAccountListLoading || Boolean(upstreamAccountOperation) || loggingOut || !upstreamManagerAllowed();
       aliasButton.textContent = savingAlias ? "保存中…" : "保存别名";
       aliasButton.setAttribute("aria-busy", String(savingAlias));
     }
@@ -9428,6 +9564,11 @@ function syncUpstreamAccountControls() {
       (gatewayBlocked ? "重新启用" : "禁用");
     button.setAttribute("aria-busy", String(pending));
     button.title = canManage ? "" : "账号未在最近一次同步中确认，刷新列表后再试。";
+    // Only the administrator lifts a suspension; a member may still disable.
+    if (gatewayBlocked && account.admin_suspended === true && upstreamMemberMode()) {
+      button.disabled = true;
+      button.title = "管理员已停用这个账号，你不能自行启用。";
+    }
     const finalStatus = upstreamFinalStatus(account);
     badge.dataset.status = finalStatus;
     badge.textContent = `最终分流：${upstreamFinalStatusLabels[finalStatus] || upstreamFinalStatusLabels.unknown}`;
@@ -9457,8 +9598,8 @@ function syncUpstreamAccountControls() {
     const weightButton = card.querySelector(".upstream-allocation-save");
     const allocationState = card.querySelector(".upstream-allocation-state");
     const savingWeight = upstreamAccountOperation?.id === account.id && upstreamAccountOperation.kind === "weight";
-    weightInput.disabled = button.disabled;
-    weightButton.disabled = button.disabled;
+    weightInput.disabled = manageDisabled;
+    weightButton.disabled = manageDisabled;
     weightButton.textContent = savingWeight ? "保存中…" : "保存系数";
     weightButton.setAttribute("aria-busy", String(savingWeight));
     allocationState.dataset.draining = String(account.allocation_weight === 0);
@@ -9483,6 +9624,14 @@ function syncUpstreamAccountControls() {
       limitButton.setAttribute("aria-busy", String(savingLimit));
     }
   }
+  for (const card of all(".upstream-account-card[data-account-id]")) {
+    for (const kind of ["refresh", "delete"]) {
+      const action = card.querySelector(`.upstream-member-${kind}`);
+      if (!action) continue;
+      action.disabled = upstreamAccountListLoading || Boolean(upstreamAccountOperation) || loggingOut || !upstreamMemberMode();
+      action.setAttribute("aria-busy", String(upstreamAccountOperation?.id === card.dataset.accountId && upstreamAccountOperation.kind === kind));
+    }
+  }
   const filter = byId("upstream-account-filter");
   filter.querySelector("button[type=submit]").disabled = Boolean(upstreamAccountOperation) || filter.dataset.busy === "true";
   const listRefresh = byId("upstream-account-list-refresh");
@@ -9490,7 +9639,7 @@ function syncUpstreamAccountControls() {
 }
 
 async function saveUpstreamConcurrentLimit(account, form) {
-  if (upstreamAccountOperation || upstreamAccountListLoading || loggingOut || state?.user?.role !== "owner" ||
+  if (upstreamAccountOperation || upstreamAccountListLoading || loggingOut || !upstreamManagerAllowed() ||
       (!upstreamAccountSyncHealthy && account.credential_kind !== "supplier") || account.can_manage !== true || !account.id || !upstreamAccounts.includes(account) ||
       !upstreamStatusKnown(account) || !["available", "unavailable"].includes(account.status)) return;
   const input = form.querySelector(".upstream-concurrency-limit-input");
@@ -9511,15 +9660,15 @@ async function saveUpstreamConcurrentLimit(account, form) {
   syncUpstreamAccountControls();
   let confirmed = false;
   try {
-    const response = await sensitiveAction(() => {
-      if (upstreamAccountOperation !== operation || loggingOut || state?.user?.role !== "owner") {
+    const response = await upstreamManageRequest(() => {
+      if (upstreamAccountOperation !== operation || loggingOut || !upstreamManagerAllowed()) {
         throw new DOMException("操作已取消。", "AbortError");
       }
       return api(upstreamAccountAPI(`/admin/upstream-accounts/${encodeURIComponent(account.id)}/concurrent-limit`), {
         method: "PUT", body: JSON.stringify({concurrent_limit: operation.limit}),
-      }, () => upstreamAccountOperation === operation && !loggingOut && state?.user?.role === "owner");
+      }, () => upstreamAccountOperation === operation && !loggingOut && upstreamManagerAllowed());
     });
-    if (upstreamAccountOperation !== operation || loggingOut || state?.user?.role !== "owner") return;
+    if (upstreamAccountOperation !== operation || loggingOut || !upstreamManagerAllowed()) return;
     if (response?.id !== account.id || response.concurrent_limit !== operation.limit) throw new Error("并发上限响应格式异常，请刷新列表确认结果。");
     confirmed = true;
     account.concurrent_limit = response.concurrent_limit;
@@ -9531,7 +9680,7 @@ async function saveUpstreamConcurrentLimit(account, form) {
     announce(`已保存 ${label} 的并发对话上限。`);
     await loadUpstreamAccounts(upstreamAccountQueryFromForm(), {afterOperation: true});
   } catch (error) {
-    if (upstreamAccountOperation !== operation || loggingOut || state?.user?.role !== "owner") return;
+    if (upstreamAccountOperation !== operation || loggingOut || !upstreamManagerAllowed()) return;
     upstreamAccountSyncHealthy = false;
     setUpstreamAccountMessage(confirmed ? "upstream-account-refresh-message" : "upstream-account-action-message",
       `${confirmed ? "操作已成功，但列表刷新失败" : "并发上限保存未确认"}：${friendlyError(error)} 请刷新列表后再试。`);
@@ -9547,7 +9696,7 @@ function validUpstreamAccountAlias(value) {
 }
 
 async function saveUpstreamAccountAlias(account, form) {
-  if (upstreamAccountOperation || upstreamAccountListLoading || loggingOut || state?.user?.role !== "owner" ||
+  if (upstreamAccountOperation || upstreamAccountListLoading || loggingOut || !upstreamManagerAllowed() ||
       !account.id || !upstreamAccounts.includes(account)) return;
   const input = form.querySelector(".upstream-alias-input");
   const alias = String(input.value || "").trim();
@@ -9566,15 +9715,15 @@ async function saveUpstreamAccountAlias(account, form) {
   syncUpstreamAccountControls();
   let confirmed = false;
   try {
-    const response = await sensitiveAction(() => {
-      if (upstreamAccountOperation !== operation || loggingOut || state?.user?.role !== "owner") {
+    const response = await upstreamManageRequest(() => {
+      if (upstreamAccountOperation !== operation || loggingOut || !upstreamManagerAllowed()) {
         throw new DOMException("操作已取消。", "AbortError");
       }
       return api(upstreamAccountAPI(`/admin/upstream-accounts/${encodeURIComponent(account.id)}/alias`), {
         method: "PUT", body: JSON.stringify({alias: operation.alias}),
-      }, () => upstreamAccountOperation === operation && !loggingOut && state?.user?.role === "owner");
+      }, () => upstreamAccountOperation === operation && !loggingOut && upstreamManagerAllowed());
     });
-    if (upstreamAccountOperation !== operation || loggingOut || state?.user?.role !== "owner") return;
+    if (upstreamAccountOperation !== operation || loggingOut || !upstreamManagerAllowed()) return;
     if (response?.id !== account.id || response.alias !== operation.alias) throw new Error("别名响应格式异常，请刷新列表确认结果。");
     confirmed = true;
     account.alias = response.alias;
@@ -9586,7 +9735,7 @@ async function saveUpstreamAccountAlias(account, form) {
     announce(message);
     await loadUpstreamAccounts(upstreamAccountQueryFromForm(), {afterOperation: true});
   } catch (error) {
-    if (upstreamAccountOperation !== operation || loggingOut || state?.user?.role !== "owner") return;
+    if (upstreamAccountOperation !== operation || loggingOut || !upstreamManagerAllowed()) return;
     upstreamAccountSyncHealthy = false;
     setUpstreamAccountMessage(confirmed ? "upstream-account-refresh-message" : "upstream-account-action-message",
       `${confirmed ? "操作已成功，但列表刷新失败" : "别名保存未确认"}：${friendlyError(error)} 请刷新列表后再试。`);
@@ -9605,7 +9754,7 @@ function upstreamAliasBlock(account) {
   const button = element("button", {type: "submit", className: "secondary upstream-alias-save", text: "保存别名"});
   const form = element("form", {className: "upstream-alias-form", attributes: {novalidate: ""}},
     element("label", {}, element("span", {text: "账号别名"}), input), button,
-    element("small", {className: "upstream-control-impact", text: "仅管理员可见；选择账号时与原名称一起显示。留空保存即清除。"}),
+    element("small", {className: "upstream-control-impact", text: upstreamMemberMode() ? "仅你和管理员可见；留空保存即清除。" : "仅管理员可见；选择账号时与原名称一起显示。留空保存即清除。"}),
     element("p", {className: "form-message hidden", attributes: {role: "alert"}}),
   );
   form.addEventListener("submit", (event) => { event.preventDefault(); saveUpstreamAccountAlias(account, form); });
@@ -9613,7 +9762,7 @@ function upstreamAliasBlock(account) {
 }
 
 async function changeUpstreamQuotaGuard(account) {
-  if (upstreamAccountOperation || upstreamAccountListLoading || loggingOut || state?.user?.role !== "owner" ||
+  if (upstreamAccountOperation || upstreamAccountListLoading || loggingOut || !upstreamManagerAllowed() ||
       !account.id || !upstreamAccounts.includes(account) || upstreamQuotaGuardStatus(account) === "unknown") return;
   const operation = {id: account.id, kind: "quota_guard", limited: upstreamQuotaGuardStatus(account) !== "limited"};
   upstreamAccountOperation = operation;
@@ -9623,15 +9772,15 @@ async function changeUpstreamQuotaGuard(account) {
   syncUpstreamAccountControls();
   let confirmed = false;
   try {
-    const response = await sensitiveAction(() => {
-      if (upstreamAccountOperation !== operation || loggingOut || state?.user?.role !== "owner") {
+    const response = await upstreamManageRequest(() => {
+      if (upstreamAccountOperation !== operation || loggingOut || !upstreamManagerAllowed()) {
         throw new DOMException("操作已取消。", "AbortError");
       }
       return api(upstreamAccountAPI(`/admin/upstream-accounts/${encodeURIComponent(account.id)}/quota-guard`), {
         method: "PUT", body: JSON.stringify({limited: operation.limited}),
-      }, () => upstreamAccountOperation === operation && !loggingOut && state?.user?.role === "owner");
+      }, () => upstreamAccountOperation === operation && !loggingOut && upstreamManagerAllowed());
     });
-    if (upstreamAccountOperation !== operation || loggingOut || state?.user?.role !== "owner") return;
+    if (upstreamAccountOperation !== operation || loggingOut || !upstreamManagerAllowed()) return;
     if (response?.id !== account.id || upstreamQuotaGuardStatus(response) !== (operation.limited ? "limited" : "available")) {
       throw new Error("额度状态响应格式异常，请刷新列表确认结果。");
     }
@@ -9646,7 +9795,7 @@ async function changeUpstreamQuotaGuard(account) {
     announce(message);
     await loadUpstreamAccounts(upstreamAccountQueryFromForm(), {afterOperation: true});
   } catch (error) {
-    if (upstreamAccountOperation !== operation || loggingOut || state?.user?.role !== "owner") return;
+    if (upstreamAccountOperation !== operation || loggingOut || !upstreamManagerAllowed()) return;
     upstreamAccountSyncHealthy = false;
     setUpstreamAccountMessage(confirmed ? "upstream-account-refresh-message" : "upstream-account-action-message",
       `${confirmed ? "操作已成功，但列表刷新失败" : "额度状态切换未确认"}：${friendlyError(error)} 请刷新列表后再试。`);
@@ -9656,10 +9805,17 @@ async function changeUpstreamQuotaGuard(account) {
 }
 
 function renderUpstreamQuotaGuardSettings(percent) {
+  const member = upstreamMemberMode();
+  const note = byId("upstream-quota-guard-member-note");
+  if (note) {
+    const shown = member && upstreamAccountProvider !== "antigravity" && Number.isInteger(percent);
+    note.textContent = shown ? `剩余用量保险额度由管理员统一设置，当前 ${percent}%：5 小时或周额度剩余不超过这个比例时，账号标记为“达到限额”并停止分配，额度刷新后自动恢复。卡片上的按钮可手动切换。` : "";
+    note.classList.toggle("hidden", !shown);
+  }
   const form = byId("upstream-quota-guard-form");
   if (!form?.elements?.safety_percent) return;
-  form.classList.toggle("hidden", upstreamAccountProvider === "antigravity");
-  if (!Number.isInteger(percent)) return;
+  form.classList.toggle("hidden", member || upstreamAccountProvider === "antigravity");
+  if (member || !Number.isInteger(percent)) return;
   const input = form.elements.safety_percent;
   // A list refresh must not discard an unsaved edit.
   if (input.dataset.savedValue === undefined || input.value === input.dataset.savedValue) input.value = String(percent);
@@ -9691,7 +9847,7 @@ async function saveUpstreamQuotaGuardSettings(event) {
 }
 
 async function changeUpstreamAccountStatus(account) {
-  if (upstreamAccountOperation || upstreamAccountListLoading || loggingOut || state?.user?.role !== "owner" ||
+  if (upstreamAccountOperation || upstreamAccountListLoading || loggingOut || !upstreamManagerAllowed() ||
       (!upstreamAccountSyncHealthy && account.credential_kind !== "supplier") || account.can_manage !== true || !account.id ||
       !upstreamAccounts.includes(account) || !upstreamStatusKnown(account) || !["available", "unavailable"].includes(account.status)) return;
   const operation = {id: account.id, kind: "status", enabled: upstreamAccountManuallyBlocked(account)};
@@ -9702,15 +9858,15 @@ async function changeUpstreamAccountStatus(account) {
   syncUpstreamAccountControls();
   let confirmed = false;
   try {
-    const response = await sensitiveAction(() => {
-      if (upstreamAccountOperation !== operation || loggingOut || state?.user?.role !== "owner") {
+    const response = await upstreamManageRequest(() => {
+      if (upstreamAccountOperation !== operation || loggingOut || !upstreamManagerAllowed()) {
         throw new DOMException("操作已取消。", "AbortError");
       }
       return api(upstreamAccountAPI(`/admin/upstream-accounts/${encodeURIComponent(account.id)}/status`), {
         method: "PUT", body: JSON.stringify({enabled: operation.enabled}),
-      }, () => upstreamAccountOperation === operation && !loggingOut && state?.user?.role === "owner");
+      }, () => upstreamAccountOperation === operation && !loggingOut && upstreamManagerAllowed());
     });
-    if (upstreamAccountOperation !== operation || loggingOut || state?.user?.role !== "owner") return;
+    if (upstreamAccountOperation !== operation || loggingOut || !upstreamManagerAllowed()) return;
     const responseKnown = upstreamStatusKnown(response) && ["available", "unavailable"].includes(response.status);
     if (response?.id !== account.id || !responseKnown) {
       throw new Error("上游账号状态响应格式异常，请刷新列表确认结果。");
@@ -9727,7 +9883,7 @@ async function changeUpstreamAccountStatus(account) {
     announce(message);
     await loadUpstreamAccounts(upstreamAccountQueryFromForm(), {afterOperation: true});
   } catch (error) {
-    if (upstreamAccountOperation !== operation || loggingOut || state?.user?.role !== "owner") return;
+    if (upstreamAccountOperation !== operation || loggingOut || !upstreamManagerAllowed()) return;
     upstreamAccountSyncHealthy = false;
     if (confirmed) {
       setUpstreamAccountMessage("upstream-account-refresh-message", `操作已成功，但列表与统计刷新失败：${friendlyError(error)} 请重新应用筛选刷新。`);
@@ -9743,7 +9899,7 @@ async function changeUpstreamAccountStatus(account) {
 }
 
 async function saveUpstreamAllocationWeight(account, form) {
-  if (upstreamAccountOperation || upstreamAccountListLoading || loggingOut || state?.user?.role !== "owner" ||
+  if (upstreamAccountOperation || upstreamAccountListLoading || loggingOut || !upstreamManagerAllowed() ||
       (!upstreamAccountSyncHealthy && account.credential_kind !== "supplier") || account.can_manage !== true || !account.id ||
       !upstreamAccounts.includes(account) || !upstreamStatusKnown(account) || !["available", "unavailable"].includes(account.status)) return;
   const input = form.querySelector(".upstream-allocation-input");
@@ -9764,15 +9920,15 @@ async function saveUpstreamAllocationWeight(account, form) {
   syncUpstreamAccountControls();
   let confirmed = false;
   try {
-    const response = await sensitiveAction(() => {
-      if (upstreamAccountOperation !== operation || loggingOut || state?.user?.role !== "owner") {
+    const response = await upstreamManageRequest(() => {
+      if (upstreamAccountOperation !== operation || loggingOut || !upstreamManagerAllowed()) {
         throw new DOMException("操作已取消。", "AbortError");
       }
       return api(upstreamAccountAPI(`/admin/upstream-accounts/${encodeURIComponent(account.id)}/allocation-weight`), {
         method: "PUT", body: JSON.stringify({weight: operation.weight}),
-      }, () => upstreamAccountOperation === operation && !loggingOut && state?.user?.role === "owner");
+      }, () => upstreamAccountOperation === operation && !loggingOut && upstreamManagerAllowed());
     });
-    if (upstreamAccountOperation !== operation || loggingOut || state?.user?.role !== "owner") return;
+    if (upstreamAccountOperation !== operation || loggingOut || !upstreamManagerAllowed()) return;
     if (response?.id !== account.id || response.allocation_weight !== operation.weight) {
       throw new Error("分配系数响应格式异常，请刷新列表确认结果。");
     }
@@ -9787,7 +9943,7 @@ async function saveUpstreamAllocationWeight(account, form) {
     announce(message);
     await loadUpstreamAccounts(upstreamAccountQueryFromForm(), {afterOperation: true});
   } catch (error) {
-    if (upstreamAccountOperation !== operation || loggingOut || state?.user?.role !== "owner") return;
+    if (upstreamAccountOperation !== operation || loggingOut || !upstreamManagerAllowed()) return;
     upstreamAccountSyncHealthy = false;
     if (confirmed) {
       setUpstreamAccountMessage("upstream-account-refresh-message", `操作已成功，但列表与统计刷新失败：${friendlyError(error)} 请重新应用筛选刷新。`);
@@ -9837,8 +9993,8 @@ function upstreamAllocationBlock(account) {
     element("p", {className: "upstream-allocation-state", attributes: {"aria-live": "polite"}}),
     element("div", {className: "upstream-allocation-stats"},
       upstreamAccountStat("近 24 小时费用", formatUSD(account.rolling_cost_usd), "已结算 · 包含模型倍率"),
-      upstreamAccountStat("近 24 小时费用占比", account.rolling_cost_share == null ? "—" : formatPercent(account.rolling_cost_share), "所有已归因账号"),
-      upstreamAccountStat("参考目标占比", account.target_share == null ? "—" : formatPercent(account.target_share), "按当前启用账号系数"),
+      upstreamAccountStat("近 24 小时费用占比", account.rolling_cost_share == null ? "—" : formatPercent(account.rolling_cost_share), upstreamMemberMode() ? "你在该协议下的全部账号" : "所有已归因账号"),
+      upstreamAccountStat("参考目标占比", account.target_share == null ? "—" : formatPercent(account.target_share), upstreamMemberMode() ? "按你启用账号的系数" : "按当前启用账号系数"),
     ),
   );
 }
@@ -10068,10 +10224,10 @@ function stopUpstreamConcurrency() {
 }
 
 function startUpstreamConcurrency() {
-  if (!ownerSectionVisible(upstreamAccountSection()) || upstreamConcurrencyPolling) return;
+  if (!upstreamSectionVisible(upstreamAccountSection()) || upstreamConcurrencyPolling) return;
   upstreamConcurrencyPolling = true;
   const generation = ++upstreamConcurrencyGeneration;
-  const current = () => generation === upstreamConcurrencyGeneration && ownerSectionVisible(upstreamAccountSection());
+  const current = () => generation === upstreamConcurrencyGeneration && upstreamSectionVisible(upstreamAccountSection());
   const sample = async () => {
     if (!current()) return;
     upstreamConcurrencyController = new AbortController();
@@ -10297,7 +10453,7 @@ function renderEgressServers(result) {
       probe && element("p", {className: "egress-probe", dataset: {kind: probe.kind}, text: probe.text}),
       element("div", {className: "actions"}, test, edit, remove));
   }));
-  if (!egressServers.length) host.append(emptyState(state?.user?.role === "owner" ? "尚未配置出口服务器。新增节点后，可在上游账号设置中绑定。" : "还没有出口服务器。新增节点后，可在“我的供应商”中为账号选择。"));
+  if (!egressServers.length) host.append(emptyState(state?.user?.role === "owner" ? "尚未配置出口服务器。新增节点后，可在上游账号设置中绑定。" : "还没有出口服务器。新增节点后，可在“上游账号”中为账号选择。"));
 }
 
 function egressHTTP(protocol) { return protocol === "http" || protocol === "https"; }
@@ -10850,8 +11006,6 @@ const providerRefusalMessages = {
 };
 const providerAuthorizationHosts = {codex: "auth.openai.com", anthropic: "claude.ai", antigravity: "accounts.google.com"};
 const ownerTransferPaths = {codex: "upstream-accounts", antigravity: "antigravity-accounts", anthropic: "anthropic-accounts"};
-let myProviders = null;
-let myProvidersSequence = 0;
 let providerOAuth = null;
 let providerSupplierModels = null;
 let tenantProviders = null;
@@ -10877,171 +11031,107 @@ function providersIdentityCurrent() {
   return () => generation === identityGeneration && !loggingOut && marketplaceMember();
 }
 
-function resetMyProviders() {
-  myProvidersSequence++;
+// A member's "上游账号" page adds accounts of the provider whose tab is open.
+function resetMemberUpstreamAdd() {
   stopProviderOAuth();
-  myProviders = null;
   providerSupplierModels = null;
-  byId("providers-list")?.replaceChildren();
   const summary = byId("providers-summary");
   if (summary) summary.textContent = "正在加载…";
+  setLocalMessage(byId("provider-add-form"));
 }
 
-async function loadMyProviders() {
-  if (!marketplaceMember()) return;
-  const identity = providersIdentityCurrent();
-  const sequence = ++myProvidersSequence;
-  const current = () => identity() && sequence === myProvidersSequence;
-  const result = await api("/admin/me/providers", undefined, current);
-  if (!current()) return;
-  if (!Array.isArray(result?.accounts) || !Array.isArray(result?.providers)) throw new Error("供应商响应格式异常。");
-  myProviders = result;
-  renderMyProviders();
-}
-
-function providerAccountStatus(account) {
-  if (account.admin_suspended) return {status: "unavailable", text: "已被管理员停用"};
-  if (account.gateway_manual_status === "manual_disabled") return {status: "degraded", text: "已停用"};
-  return {status: account.status === "available" ? "available" : "degraded", text: upstreamFinalStatusLabels[account.status] || "状态未知"};
-}
-
-function renderMyProviders() {
-  const result = myProviders;
-  if (!result) return;
+function renderMemberUpstreamAdd(meta) {
+  const provider = upstreamAccountProvider;
+  const title = byId("provider-add-title");
+  if (title) title.textContent = `添加 ${providerNames[provider] || provider} 账号`;
   const summary = byId("providers-summary");
-  const parts = [`已添加 ${formatInteger(result.account_count)} / ${formatInteger(result.max_accounts_per_user)} 个账号`];
-  if (result.sync_warning) parts.push("账号状态暂时无法同步，显示的是上次记录");
-  summary.textContent = parts.join(" · ");
-  const select = byId("provider-add-provider");
-  const selected = select.value;
-  select.replaceChildren(...result.providers.map((provider) => element("option", {text: providerNames[provider] || provider, attributes: {value: provider}})));
-  if (result.providers.includes(selected)) select.value = selected;
+  if (!summary || !meta || typeof meta !== "object") return;
+  const count = Number(meta.account_count), max = Number(meta.max_accounts_per_user);
+  if (!Number.isSafeInteger(count) || !Number.isSafeInteger(max)) return;
+  summary.textContent = `已添加 ${formatInteger(count)} / ${formatInteger(max)} 个账号（各协议合计）`;
   populateEgressSelect(byId("provider-add-egress"), byId("provider-add-egress").value);
-  const full = result.account_count >= result.max_accounts_per_user;
-  for (const id of ["provider-oauth-start", "provider-import-open", "provider-supplier-open"]) {
-    const button = byId(id);
-    button.disabled = !result.providers.length || (full && id === "provider-supplier-open");
-    button.title = full && id === "provider-supplier-open" ? "已达到可添加的数量上限" : "";
-  }
-  byId("provider-supplier-open").classList.toggle("hidden", !result.member_suppliers);
-  syncProviderImportAvailability();
-  const host = byId("providers-list");
-  host.replaceChildren(...result.accounts.map((account) => providerAccountCard(account)));
-  if (!result.accounts.length) host.append(emptyState("还没有添加账号。选择协议后可以授权登录或导入凭据。"));
-}
-
-function syncProviderImportAvailability() {
-  const provider = byId("provider-add-provider")?.value;
-  const button = byId("provider-import-open");
-  if (!button) return;
+  // Logins and imports can still reauthorize an account the member already
+  // has; only a new supplier always takes a seat.
+  const full = count >= max;
+  const importButton = byId("provider-import-open");
   // CPA learns an Antigravity account's address only during a login.
-  if (provider === "antigravity") button.disabled = true;
+  importButton.disabled = provider === "antigravity";
+  importButton.title = provider === "antigravity" ? "Antigravity 账号只能授权登录" : "";
+  const supplier = byId("provider-supplier-open");
+  supplier.classList.toggle("hidden", meta.member_suppliers !== true);
+  supplier.disabled = full;
+  supplier.title = full ? "已达到可添加的数量上限" : "";
 }
 
-function providerAccountCard(account) {
-  const status = providerAccountStatus(account);
+async function reloadMemberUpstreamAccounts(provider) {
+  if (!upstreamMemberMode() || upstreamAccountProvider !== provider || upstreamAccountOperation) return;
+  await loadUpstreamAccounts(upstreamAccountQueryFromForm());
+}
+
+// Refreshing and deleting act on the member's credential in CPA. Deleting
+// drains the account, removes the credential and releases the account.
+function upstreamMemberActionsBlock(account) {
   const supplier = account.credential_kind === "supplier";
-  const enabled = account.gateway_manual_status !== "manual_disabled";
-  const card = element("article", {className: "panel provider-card", dataset: {accountId: account.id, provider: account.provider}},
-    element("div", {className: "panel-heading"},
-      element("h3", {text: upstreamAccountLabel(account)}),
-      element("span", {className: "status-badge", dataset: {status: status.status}, text: status.text})),
-    element("p", {className: "muted", text: [providerNames[account.provider] || account.provider, supplier ? "API Key 供应商" : "OAuth 账号",
-      account.email_masked, supplier ? (account.supplier_models || []).join("、") : account.plan !== "unknown" && account.plan].filter(Boolean).join(" · ")}),
-    element("p", {className: "muted", text: `本月请求 ${formatInteger(account.request_count)} 次 · 折合费用 ${formatUSD(account.equivalent_cost_usd, "US$0.00")} · 出口：${account.egress_server_name || (account.egress_server_id ? "已绑定节点" : "全局出口")}`}));
-  if (account.admin_suspended) card.append(element("p", {className: "callout", text: "管理员已停用这个账号，你不能自行启用。"}));
-
-  const toggle = element("button", {type: "button", className: "secondary", text: enabled ? "停用" : "启用"});
-  toggle.disabled = !account.can_manage || (!enabled && account.admin_suspended);
-  toggle.addEventListener("click", () => runButton(toggle, () => providerAccountWrite(account, "status", {enabled: !enabled}, enabled ? "账号已停用。" : "账号已启用。"), "保存中…"));
-  const actions = element("div", {className: "actions"}, toggle);
-  if (!supplier) {
-    const refresh = element("button", {type: "button", className: "secondary", text: "刷新凭据"});
-    refresh.addEventListener("click", () => runButton(refresh, () => providerAccountWrite(account, "refresh", {}, "凭据已刷新。", "POST"), "刷新中…"));
-    const quota = element("button", {type: "button", className: "secondary", text: "查看额度"});
-    quota.addEventListener("click", () => runButton(quota, () => providerAccountQuota(account, card), "查询中…"));
-    actions.append(refresh, quota);
-  }
-  const remove = element("button", {type: "button", className: "secondary danger", text: "删除"});
+  const refresh = supplier ? null : element("button", {type: "button", className: "secondary upstream-member-refresh", text: "刷新凭据"});
+  const remove = element("button", {type: "button", className: "secondary danger upstream-member-delete", text: "删除账号"});
+  const block = element("section", {className: "upstream-member-actions tool-block"},
+    element("h4", {text: supplier ? "删除供应商" : "凭据与删除"}),
+    element("div", {className: "actions"}, ...(refresh ? [refresh] : []), remove),
+    element("small", {className: "upstream-control-impact", text: supplier ?
+      "删除后 API Key 一并删除，账号释放，不再为你或你的套餐服务。" :
+      "刷新凭据用已保存的令牌向上游换新。删除会先停用并等待已开始的请求结束，再删除凭据并释放账号。"}),
+  );
+  refresh?.addEventListener("click", () => runMemberUpstreamAction(account, "refresh"));
   remove.addEventListener("click", () => {
-    if (remove.dataset.confirm !== "true") { remove.dataset.confirm = "true"; remove.textContent = "确认删除"; return; }
-    runButton(remove, () => deleteProviderAccount(account), "删除中…");
+    if (remove.dataset.confirm !== "true") {
+      remove.dataset.confirm = "true";
+      remove.textContent = "确认删除";
+      return;
+    }
+    runMemberUpstreamAction(account, "delete");
   });
-  actions.append(remove);
-
-  const alias = element("input", {attributes: {name: "alias", maxlength: "40", "aria-label": "账号别名"}});
-  alias.value = account.alias || "";
-  const aliasForm = element("form", {className: "provider-inline-form"}, element("label", {text: "别名"}, alias),
-    element("button", {type: "submit", className: "secondary", text: "保存别名"}));
-  aliasForm.addEventListener("submit", (event) => {
-    event.preventDefault();
-    runButton(aliasForm.querySelector("button"), () => providerAccountWrite(account, "alias", {alias: alias.value.trim()}, "别名已保存。"), "保存中…");
-  });
-  const limit = element("input", {type: "number", attributes: {name: "concurrent_limit", min: "1", step: "1", "aria-label": "并发上限"}});
-  limit.value = String(account.concurrent_limit || 1);
-  const limitForm = element("form", {className: "provider-inline-form"}, element("label", {text: "并发上限"}, limit),
-    element("button", {type: "submit", className: "secondary", text: "保存上限"}));
-  limitForm.addEventListener("submit", (event) => {
-    event.preventDefault();
-    runButton(limitForm.querySelector("button"), () => providerAccountWrite(account, "concurrent-limit", {concurrent_limit: Number(limit.value)}, "并发上限已保存。"), "保存中…");
-  });
-  const egress = element("select", {className: "provider-egress-select", attributes: {"aria-label": "出口服务器"}});
-  populateEgressSelect(egress, account.egress_server_id || "");
-  const egressForm = element("form", {className: "provider-inline-form"}, element("label", {text: "出口"}, egress),
-    element("button", {type: "submit", className: "secondary", text: "保存出口"}));
-  egressForm.addEventListener("submit", (event) => {
-    event.preventDefault();
-    runButton(egressForm.querySelector("button"), () => providerAccountWrite(account, "egress", {egress_server_id: egress.value || null}, "出口已保存。"), "保存中…");
-  });
-  card.append(actions,
-    element("details", {className: "provider-settings"}, element("summary", {text: "账号设置"}), aliasForm, limitForm, egressForm),
-    element("div", {className: "provider-quota", attributes: {"aria-live": "polite"}}),
-    element("p", {className: "form-message hidden", attributes: {role: "alert"}}));
-  return card;
+  return block;
 }
 
-function providerAccountPath(account, action = "") {
-  return `/admin/me/providers/${encodeURIComponent(account.provider)}/accounts/${encodeURIComponent(account.id)}${action ? `/${action}` : ""}`;
-}
-
-// Only the egress binding needs a recent verification; status, alias,
-// limits and refresh need just the session.
-async function providerAccountWrite(account, action, payload, message, method = "PUT") {
-  const current = providersIdentityCurrent();
-  const request = () => api(providerAccountPath(account, action), {method, body: JSON.stringify(payload)}, current);
-  await (action === "egress" ? sensitiveAction(request, current) : request());
-  if (!current()) return;
-  notice(message, "ok");
-  await loadMyProviders();
-}
-
-async function providerAccountQuota(account, card) {
-  const current = providersIdentityCurrent();
-  const result = await api(providerAccountPath(account, "quota"), {method: "POST", body: "{}"}, current);
-  if (!current()) return;
-  const host = card.querySelector(".provider-quota");
-  const windows = Array.isArray(result?.windows) ? result.windows : [];
-  const models = Array.isArray(result?.quota) ? result.quota : [];
-  const lines = [
-    ...windows.map((window) => `${upstreamQuotaWindowNames[window.window] || window.window}：${Number.isFinite(window.used_percent) ? `已用 ${window.used_percent}%` : "用量未知"}${window.reset_at ? ` · ${formatDateTime(window.reset_at, "")} 重置` : ""}`),
-    ...models.map((model) => `${model.model}：剩余 ${formatPercent(model.remaining_fraction)}`),
-  ];
-  host.replaceChildren(...(lines.length ? lines : ["暂无额度数据。"]).map((line) => element("p", {className: "muted", text: line})));
-}
-
-async function deleteProviderAccount(account) {
-  const current = providersIdentityCurrent();
-  await sensitiveAction(() => api(providerAccountPath(account), {method: "DELETE", body: "{}"}, current), current);
-  if (!current()) return;
-  notice("账号已删除，归属已释放。", "ok");
-  await loadMyProviders();
+async function runMemberUpstreamAction(account, kind) {
+  if (upstreamAccountOperation || upstreamAccountListLoading || !upstreamMemberMode() || !account.id || !upstreamAccounts.includes(account)) return;
+  const operation = {id: account.id, kind};
+  const mode = upstreamManagerMode();
+  const provider = upstreamAccountProvider;
+  const current = () => upstreamAccountOperation === operation && upstreamManagerMode() === mode && upstreamAccountProvider === provider;
+  upstreamAccountOperation = operation;
+  upstreamAccountRequestSequence++;
+  setUpstreamAccountMessage("upstream-account-action-message");
+  setUpstreamAccountMessage("upstream-account-refresh-message");
+  syncUpstreamAccountControls();
+  const label = upstreamAccountLabel(account, account.display_name || account.email_masked || "该上游账号");
+  let confirmed = false;
+  try {
+    if (kind === "delete") {
+      await sensitiveAction(() => api(memberUpstreamAccountPath(account), {method: "DELETE", body: "{}"}, current), current);
+    } else {
+      await api(memberUpstreamAccountPath(account, "refresh"), {method: "POST", body: "{}"}, current);
+    }
+    if (!current()) return;
+    confirmed = true;
+    const message = kind === "delete" ? `${label} 已删除，归属已释放。` : `${label} 的凭据已刷新。`;
+    setUpstreamAccountMessage("upstream-account-action-message", message, "ok");
+    announce(message);
+    await loadUpstreamAccounts(upstreamAccountQueryFromForm(), {afterOperation: true});
+  } catch (error) {
+    if (!current()) return;
+    upstreamAccountSyncHealthy = !confirmed && upstreamAccountSyncHealthy;
+    setUpstreamAccountMessage(confirmed ? "upstream-account-refresh-message" : "upstream-account-action-message",
+      `${confirmed ? "操作已成功，但列表刷新失败" : kind === "delete" ? "删除未完成" : "凭据刷新未完成"}：${friendlyError(error)} 请刷新列表后再试。`);
+  } finally {
+    if (upstreamAccountOperation === operation) { upstreamAccountOperation = null; syncUpstreamAccountControls(); }
+  }
 }
 
 function providerAddChoice() {
-  const form = byId("provider-add-form");
-  const provider = form.elements.provider.value;
-  if (!Object.hasOwn(providerNames, provider)) throw new Error("请选择协议。");
-  const egress = form.elements.egress_server_id.value;
+  const provider = upstreamAccountProvider;
+  if (!upstreamMemberMode() || !memberUpstreamProviders().includes(provider)) throw new Error("当前协议不能添加账号。");
+  const egress = byId("provider-add-form").elements.egress_server_id.value;
   return {provider, egress};
 }
 
@@ -11126,7 +11216,7 @@ async function pollProviderOAuth(session) {
   if (result?.status === "ok") {
     stopProviderOAuth();
     notice(providerCredentialMessage(result, false), "ok");
-    await loadMyProviders();
+    await reloadMemberUpstreamAccounts(session.provider);
     return;
   }
   providerOAuthStatus(providerRefusalMessages[result?.error] || "授权没有完成，请重新开始。", "error");
@@ -11190,7 +11280,8 @@ function providerCredentialMessage(result, imported) {
 async function submitProviderImport(event) {
   const form = event.currentTarget;
   const provider = form.dataset.provider;
-  const {egress} = providerAddChoice();
+  const {provider: selected, egress} = providerAddChoice();
+  if (selected !== provider) throw new Error("协议已切换，请关闭后重新导入。");
   const payload = providerImportFields(form.elements.credentials.value, provider);
   if (egress) payload.egress_server_id = egress;
   const current = providersIdentityCurrent();
@@ -11204,7 +11295,7 @@ async function submitProviderImport(event) {
   form.reset();
   byId("provider-import-dialog").close();
   notice(providerCredentialMessage(result, true), "ok");
-  await loadMyProviders();
+  await reloadMemberUpstreamAccounts(provider);
 }
 
 function openProviderSupplier() {
@@ -11222,7 +11313,8 @@ function openProviderSupplier() {
 async function submitProviderSupplier(event) {
   const form = event.currentTarget;
   const provider = form.dataset.provider;
-  const {egress} = providerAddChoice();
+  const {provider: selected, egress} = providerAddChoice();
+  if (selected !== provider) throw new Error("协议已切换，请关闭后重新添加。");
   const payload = {url: form.elements.url.value.trim(), api_key: form.elements.api_key.value};
   if (egress) payload.egress_server_id = egress;
   if (providerSupplierModels) {
@@ -11248,7 +11340,7 @@ async function submitProviderSupplier(event) {
   form.reset();
   byId("provider-supplier-dialog").close();
   notice("API Key 供应商已添加。", "ok");
-  await loadMyProviders();
+  await reloadMemberUpstreamAccounts(provider);
 }
 
 // ---- Owner: tenant providers ---------------------------------------------------
@@ -11702,7 +11794,7 @@ function upstreamEgressBlock(account) {
   const select = element("select", {className: "upstream-egress-select", attributes: {"aria-label": "出口服务器"}});
   populateEgressSelect(select, account.egress_server_id || "");
   const button = element("button", {type: "submit", className: "secondary", text: "保存出口"});
-  select.disabled = button.disabled = !egressLoaded || !account.id || loggingOut || state?.user?.role !== "owner";
+  select.disabled = button.disabled = !egressLoaded || !account.id || loggingOut || !upstreamManagerAllowed();
   const form = element("form", {className: "upstream-egress-form tool-block"},
     element("h4", {text: "出口服务器"}), element("label", {text: "该账号使用的出口"}, select), button,
     element("p", {className: "muted", text: "节点故障时不会回退直连。修改影响后续请求，正在进行的请求继续完成。"}),
@@ -11715,7 +11807,7 @@ function upstreamEgressBlock(account) {
 }
 
 async function saveUpstreamEgress(account, form, nodeID) {
-  if (upstreamAccountOperation || !egressLoaded || upstreamAccountListLoading || !account.id || !upstreamAccounts.includes(account) || loggingOut || state?.user?.role !== "owner") return;
+  if (upstreamAccountOperation || !egressLoaded || upstreamAccountListLoading || !account.id || !upstreamAccounts.includes(account) || loggingOut || !upstreamManagerAllowed()) return;
   const identity = egressIdentityCurrent();
   const operation = {id: account.id, kind: "egress"};
   const provider = upstreamAccountProvider;
@@ -11774,6 +11866,8 @@ function upstreamAccountCard(account) {
       element("span", {className: "upstream-quota-guard-detail"}), guardButton);
   }
   const supplier = account.credential_kind === "supplier";
+  const member = upstreamMemberMode();
+  const suspended = member && account.admin_suspended === true;
   const quotaBars = !supplier && upstreamQuotaBarProviders.includes(upstreamAccountProvider) && account.id
     ? element("div", {className: "upstream-quota-bars", attributes: {"aria-label": "5 小时与周额度"}}) : null;
   if (quotaBars) {
@@ -11792,19 +11886,21 @@ function upstreamAccountCard(account) {
       element("small", {text: upstreamAccountLanguage("同一 root 的重叠请求共享名额", "同一 API Key 的同对话重叠请求共享名额；未识别的请求独占")}),
     ),
     upstreamEgressBlock(account),
-    upstreamAccessBlock(account),
-    ...(account.id ? [upstreamOwnerTransferBlock(account)] : []),
+    // Access lists and transfers are the platform's; a member deletes instead.
+    ...(member ? [] : [upstreamAccessBlock(account)]),
+    ...(!member && account.id ? [upstreamOwnerTransferBlock(account)] : []),
     upstreamAllocationBlock(account),
     element("h4", {className: "upstream-history-heading", text: "历史区间统计"}),
     upstreamAccountStats(account),
     ...(supplier || upstreamAccountProvider === "antigravity" ? [] : [quotaBlock]),
+    ...(member && account.id ? [upstreamMemberActionsBlock(account)] : []),
   );
   const provider = upstreamAccountProvider;
   const generation = identityGeneration;
   details.open = upstreamAccountRowState(account.id, provider).expanded;
   details.addEventListener("toggle", () => {
     // Detached details can emit a final toggle after logout; do not recreate cleared state.
-    if (details.isConnected && generation === identityGeneration && state?.user?.role === "owner" && !loggingOut) upstreamAccountRowState(account.id, provider).expanded = details.open;
+    if (details.isConnected && generation === identityGeneration && upstreamManagerAllowed() && !loggingOut) upstreamAccountRowState(account.id, provider).expanded = details.open;
   });
   const identity = [account.alias, account.display_name, account.email_masked || "邮箱不可用"].filter(Boolean);
   return element("article", {className: "panel upstream-account-card", dataset: {accountId: account.id || ""}},
@@ -11822,6 +11918,7 @@ function upstreamAccountCard(account) {
       ),
       statusButton,
     ),
+    ...(suspended ? [element("p", {className: "callout upstream-admin-suspended", attributes: {role: "note"}, text: "管理员已停用这个账号，你不能自行启用。"})] : []),
     ...(guardRow ? [guardRow] : []),
     ...(quotaBars ? [quotaBars] : []),
     element("p", {className: "upstream-account-manage-note hidden muted"}),
@@ -11866,11 +11963,15 @@ function renderUpstreamAccounts(result, query) {
   const cards = accounts.map(upstreamAccountCard);
   const container = byId("upstream-account-list");
   container.setAttribute("aria-busy", "false");
+  const member = upstreamMemberMode();
   if (cards.length) container.replaceChildren(...cards);
+  else if (member) container.replaceChildren(emptyState(`你还没有 ${providerNames[upstreamAccountProvider] || upstreamAccountProvider} 账号。可在上方授权登录、导入凭据或添加 API Key 供应商。`));
   else container.replaceChildren(emptyState(upstreamAccountLanguage("尚未同步任何上游账号。请通过 SSH 设备登录脚本添加账号。", "尚未同步任何 Antigravity 账号。请展开添加账号说明，通过 SSH 登录脚本添加后刷新。", "尚未添加 Claude 账号。请在 CPA 账号管理中授权或导入，再刷新列表。")));
+  if (member) renderMemberUpstreamAdd(result?.tenant);
   const unattributed = byId("upstream-account-unattributed");
   if (unattributed) {
-    unattributed.replaceChildren(...(result?.unattributed && typeof result.unattributed === "object" ? [unattributedAccountCard(result.unattributed)] : []));
+    // Unattributed usage is the platform's; a member's list never has it.
+    unattributed.replaceChildren(...(!member && result?.unattributed && typeof result.unattributed === "object" ? [unattributedAccountCard(result.unattributed)] : []));
     unattributed.classList.toggle("hidden", !unattributed.children.length);
   }
   for (const card of cards) {
@@ -11882,7 +11983,7 @@ function renderUpstreamAccounts(result, query) {
   byId("upstream-account-period").textContent = `${formatInteger(accounts.length)} 个${upstreamAccountLanguage("上游", "Antigravity", "Claude")}账号 · 本地统计区间：${upstreamAccountPeriod(result, query)}${warning}`;
   const allocationWindow = result?.allocation_from && result?.allocation_until ?
     `近 24 小时：${formatDateTime(result.allocation_from)} 至 ${formatDateTime(result.allocation_until)} · ` : "";
-  byId("upstream-allocation-period").textContent = `${allocationWindow}独立于历史统计筛选；费用占比以所有已归因账号费用为分母。`;
+  byId("upstream-allocation-period").textContent = `${allocationWindow}${upstreamAllocationPeriodText()}`;
   renderUpstreamQuotaGuardSettings(result?.quota_guard_safety_percent);
   syncUpstreamAccountControls();
   renderUpstreamConcurrency();
@@ -11902,7 +12003,7 @@ function upstreamAccountQueryFromForm() {
 }
 
 async function loadUpstreamAccounts(query, {afterOperation = false} = {}) {
-  if (loggingOut || state?.user?.role !== "owner" || (upstreamAccountOperation && !afterOperation)) return;
+  if (loggingOut || !upstreamManagerAllowed() || (upstreamAccountOperation && !afterOperation)) return;
   const sequence = ++upstreamAccountRequestSequence;
   const container = byId("upstream-account-list");
   upstreamAccountListLoading = true;
@@ -11913,7 +12014,7 @@ async function loadUpstreamAccounts(query, {afterOperation = false} = {}) {
   if (!upstreamAccounts.length) container.replaceChildren(emptyState("正在加载上游账号和本地统计…"));
   try {
     const result = await api(upstreamAccountAPI(`/admin/upstream-accounts${querySuffix(query)}`), undefined,
-      () => sequence === upstreamAccountRequestSequence && !loggingOut && state?.user?.role === "owner");
+      () => sequence === upstreamAccountRequestSequence && !loggingOut && upstreamManagerAllowed());
     if (sequence !== upstreamAccountRequestSequence) return;
     if (!result || typeof result !== "object" || !Array.isArray(result.accounts)) throw new Error("上游账号响应格式异常，请稍后重试。");
     renderUpstreamAccounts(result || {}, query);
@@ -11974,7 +12075,7 @@ const informationReasonRemedies = {
   reservations: "等待请求结算后再试。",
   running_requests: "等待请求结束后再试。",
   management_history: "该用户执行过需要长期保留的管理操作，不能删除。",
-  providers: "成员在“我的供应商”中删除；成员已停用时，在“租户供应商”中转给平台后删除。",
+  providers: "成员在“上游账号”中删除；成员已停用时，在“租户供应商”中转给平台后删除。",
   egress_servers: "成员在“我的出口”中删除，或由 Owner 在“租户供应商”中删除。",
   seller_plans: "成员在“我的套餐”中删除（成员已停用时需先恢复启用）。",
   plan_subscriptions: "买家的订阅到期停用后，由旧账务清理删除。",
@@ -12684,7 +12785,7 @@ function bindModelIdentification() {
 }
 
 function syncVisiblePolling() {
-  if (ownerSectionVisible(upstreamAccountSection())) startUpstreamConcurrency();
+  if (upstreamSectionVisible(upstreamAccountSection())) startUpstreamConcurrency();
   else if (upstreamConcurrencyPolling) stopUpstreamConcurrency();
   if (ownerSectionVisible("monitoring")) startMonitoring();
   else if (monitoringPolling) stopMonitoring();
@@ -12893,10 +12994,11 @@ function bindNavigation() {
   });
 }
 
-// The Owner's accounts are the platform's: "providers" is for members, who
-// reach it and their own egress nodes only while the marketplace is enabled.
+// The Owner's accounts are the platform's. Members reach their own accounts
+// and egress nodes only while the marketplace is enabled.
 function sectionAllowed(section) {
-  if (state?.user?.role === "owner") return section !== "providers" && section !== "my-plans";
+  if (state?.user?.role === "owner") return section !== "my-plans";
+  if (Object.hasOwn(upstreamAccountSections, section)) return memberUpstreamProviders().includes(upstreamAccountSections[section]);
   if (memberMarketSections.has(section)) return marketplaceMember();
   return !ownerOnlySections.has(section);
 }
@@ -12914,7 +13016,7 @@ function routeFromHash(focusContent = true) {
   if (fragment !== section) history.replaceState(null, "", `#${section}`);
   all(".view").forEach((view) => view.classList.toggle("hidden", view.dataset.section !== section));
   all("#sidebar [data-view]").forEach((link) => {
-    const active = link.dataset.view === section || (link.dataset.view === "upstream-accounts" && ["antigravity-accounts", "anthropic-accounts"].includes(section));
+    const active = link.dataset.view === section || (Object.hasOwn(upstreamAccountSections, link.dataset.view) && Object.hasOwn(upstreamAccountSections, section));
     link.classList.toggle("active", active);
     if (active) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   });
@@ -12933,10 +13035,9 @@ function routeFromHash(focusContent = true) {
     });
   }
   syncVisiblePolling();
-  if (section === "egress-servers" || section === "providers" || ["upstream-accounts", "antigravity-accounts", "anthropic-accounts"].includes(section)) {
+  if (section === "egress-servers" || ["upstream-accounts", "antigravity-accounts", "anthropic-accounts"].includes(section)) {
     loadEgressServers().catch((error) => egressMessage(friendlyError(error)));
   } else { window.clearTimeout(egressPollTimer); }
-  if (section === "providers") loadMyProviders().catch((error) => setLocalMessage(byId("provider-add-form"), friendlyError(error)));
   if (section === "tenant-providers") loadTenantProviders().catch((error) => tenantProvidersMessage(friendlyError(error)));
   if (section === "my-plans") loadMySellerPlans().catch((error) => mySellerPlansMessage(friendlyError(error)));
   if (section === "market") loadMarketAdmin().catch((error) => marketAdminMessage(friendlyError(error)));
@@ -13205,7 +13306,7 @@ function renderMySellerPlans() {
   const create = byId("my-plan-create");
   if (create) create.disabled = plans.length >= limit || Boolean(sellerPlanOperation);
   if (!plans.length) {
-    host.replaceChildren(element("p", {className: "muted", text: "还没有发布套餐。先在“我的供应商”添加账号，再发布套餐并提交审核。"}));
+    host.replaceChildren(element("p", {className: "muted", text: "还没有发布套餐。先在“上游账号”添加账号，再发布套餐并提交审核。"}));
     return;
   }
   host.replaceChildren(...plans.map((plan) => {
@@ -13544,8 +13645,6 @@ function bindUI() {
   bindAsync("egress-form", "submit", saveEgressServer, "保存中…", egressIdentityCurrent);
   bindAsync("egress-domains-form", "submit", saveEgressAllowedDomains, "保存中…", egressIdentityCurrent);
   byId("egress-domains-input")?.addEventListener("input", () => { egressDomainsDirty = true; syncEgressDomainsCount(); });
-  bindAsync("providers-refresh", "click", () => loadMyProviders(), "刷新中…", providersIdentityCurrent);
-  byId("provider-add-provider").addEventListener("change", () => { if (myProviders) renderMyProviders(); });
   bindAsync("provider-oauth-start", "click", startProviderOAuth, "正在开始…", providersIdentityCurrent);
   byId("provider-oauth-cancel").addEventListener("click", stopProviderOAuth);
   bindAsync("provider-oauth-callback-form", "submit", submitProviderCallback, "提交中…", providersIdentityCurrent);

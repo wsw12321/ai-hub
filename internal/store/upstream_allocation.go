@@ -247,18 +247,30 @@ func selectUpstreamAllocation(candidates []upstreamAllocationCandidate, draw fun
 	return "", ErrNoUpstreamAccount
 }
 
+// ListUpstreamAccountAllocations reports each account's weight, rolling
+// 24-hour cost and shares. The unscoped store covers platform accounts; a store
+// scoped with WithUpstreamOwner covers that member's own accounts, the pool
+// selectAuthorizedUpstreamAccount weighs for the member's funding layers, so
+// its shares are among those accounts only.
 func (s *Store) ListUpstreamAccountAllocations(ctx context.Context, at time.Time) ([]UpstreamAccountAllocation, error) {
 	if at.IsZero() {
 		at = s.now().UTC()
 	} else {
 		at = at.UTC()
 	}
+	args := []any{at.Add(-24 * time.Hour), at, s.upstreamProviderName()}
+	owner, available := "a.owner_user_id IS NULL", ""
+	if s.upstreamOwner != "" {
+		// A suspended member account serves no layer, so it has no target share.
+		args = append(args, s.upstreamOwner)
+		owner, available = accountScopeSQL("a", "$4"), " AND NOT a.admin_suspended"
+	}
 	// An account held back by the quota guard receives no new traffic, so it
 	// has no target share until it reopens.
-	// #nosec G202 -- the guard predicate is fixed SQL over a column and placeholder name; every value is a bound parameter.
+	// #nosec G202 -- the guard and scope predicates are fixed SQL over column and placeholder names; every value is a bound parameter.
 	rows, err := s.db.QueryContext(ctx, `WITH account_costs AS (
 		SELECT a.id, a.allocation_weight,
-			CASE WHEN a.status = 'available' AND NOT `+upstreamQuotaGuardHeld("a.id", "$2")+`
+			CASE WHEN a.status = 'available'`+available+` AND NOT `+upstreamQuotaGuardHeld("a.id", "$2")+`
 				THEN 'available' ELSE 'unavailable' END status,
 			COALESCE(sum(l.actual_cost_usd), 0::numeric) cost
 		FROM upstream_accounts a
@@ -266,7 +278,7 @@ func (s *Store) ListUpstreamAccountAllocations(ctx context.Context, at time.Time
 			AND l.entry_type = 'usage_charge'
 			AND COALESCE(l.usage_requested_at, l.created_at) >= $1
 			AND COALESCE(l.usage_requested_at, l.created_at) < $2
-		WHERE a.provider = $3 AND a.owner_user_id IS NULL
+		WHERE a.provider = $3 AND `+owner+`
 		GROUP BY a.id
 	), totals AS (
 		SELECT COALESCE(sum(cost), 0::numeric) cost,
@@ -277,7 +289,7 @@ func (s *Store) ListUpstreamAccountAllocations(ctx context.Context, at time.Time
 		CASE WHEN t.cost > 0 THEN (a.cost / t.cost)::text ELSE '0' END,
 		CASE WHEN a.status = 'available' AND t.weight > 0
 			THEN (a.allocation_weight::numeric / t.weight)::text ELSE '0' END
-	FROM account_costs a CROSS JOIN totals t ORDER BY a.id`, at.Add(-24*time.Hour), at, s.upstreamProviderName())
+	FROM account_costs a CROSS JOIN totals t ORDER BY a.id`, args...)
 	if err != nil {
 		return nil, mapDBError("list upstream allocation statistics", err)
 	}

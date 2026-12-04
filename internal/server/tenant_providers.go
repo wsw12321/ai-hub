@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/wsw/codex-gateway/internal/httpx"
@@ -99,18 +100,48 @@ func (s *Server) requireMarketplaceMember(next http.Handler) http.Handler {
 	})
 }
 
+// tenantProviderNames lists the providers this deployment runs, in the order
+// the member's pages show them.
+func (s *Server) tenantProviderNames() []string {
+	providers := make([]string, 0, 3)
+	for _, item := range []struct {
+		name       string
+		configured bool
+	}{
+		{store.UpstreamProviderCodex, s.upstream != nil},
+		{store.UpstreamProviderAnthropic, s.anthropic != nil},
+		{store.UpstreamProviderAntigravity, s.antigravity != nil},
+	} {
+		if item.configured {
+			providers = append(providers, item.name)
+		}
+	}
+	return providers
+}
+
 // tenantProvider scopes a member route to its {provider}.
 func (s *Server) tenantProvider(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		provider := r.PathValue("provider")
-		if !cpaProvider(provider) || provider == store.UpstreamProviderAntigravity && s.antigravity == nil ||
-			provider == store.UpstreamProviderAnthropic && s.anthropic == nil {
+		if !cpaProvider(provider) || !slices.Contains(s.tenantProviderNames(), provider) {
 			httpx.WriteError(w, r, http.StatusNotFound, "invalid_request_error", "provider_not_found", "不支持该协议")
 			return
 		}
 		scope, _ := requestAccountScope(r)
 		scope.provider = provider
 		next.ServeHTTP(w, withAccountScope(r, scope))
+	})
+}
+
+// tenantProviderIn admits a member route only for the providers that have
+// the capability behind it.
+func tenantProviderIn(allowed []string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !slices.Contains(allowed, r.PathValue("provider")) {
+			httpx.WriteError(w, r, http.StatusNotFound, "invalid_request_error", "provider_not_found", "不支持该协议")
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 
@@ -154,6 +185,9 @@ func (s *Server) tenantProviderRoutes() {
 	provider := func(h http.HandlerFunc) http.Handler { return s.tenantProvider(h) }
 
 	s.mux.Handle("GET /admin/me/providers", read(s.limitTenant("providers", 30, time.Minute, http.HandlerFunc(s.myProviders))))
+	// The member's "上游账号" page: the Owner's list handler, scoped to the
+	// member's own accounts of one provider. It shares the list rate limit.
+	s.mux.Handle("GET /admin/me/providers/{provider}/accounts", read(s.limitTenant("providers", 30, time.Minute, provider(s.upstreamAccountsJSON))))
 	s.mux.Handle("GET /admin/me/providers/{provider}/concurrency", read(provider(s.upstreamAccountConcurrency)))
 	s.mux.Handle("POST /admin/me/providers/{provider}/oauth", write(s.limitTenant("oauth", 10, time.Minute, provider(s.cpaOAuthBegin))))
 	s.mux.Handle("GET /admin/me/providers/oauth/{id}/status", read(http.HandlerFunc(s.cpaOAuthStatus)))
@@ -171,6 +205,13 @@ func (s *Server) tenantProviderRoutes() {
 	s.mux.Handle("PUT /admin/me/providers/{provider}/accounts/{id}/egress", write(provider(s.setAccountEgress)))
 	s.mux.Handle("POST /admin/me/providers/{provider}/accounts/{id}/refresh", manage(s.limitTenant("refresh", 20, time.Minute, provider(s.cpaRefresh))))
 	s.mux.Handle("POST /admin/me/providers/{provider}/accounts/{id}/quota", manage(s.limitTenant("quota", 20, time.Minute, provider(s.cpaQuota))))
+	// The quota guard covers the providers with 5-hour and weekly windows.
+	s.mux.Handle("PUT /admin/me/providers/{provider}/accounts/{id}/quota-guard", manage(s.tenantProvider(tenantProviderIn(
+		[]string{store.UpstreamProviderCodex, store.UpstreamProviderAnthropic}, http.HandlerFunc(s.setUpstreamAccountQuotaGuard)))))
+	// Codex's official rate limits, in the RPC envelope the Owner's page reads
+	// (account/rateLimits/read). It shares the member's quota rate limit.
+	s.mux.Handle("POST /admin/me/providers/{provider}/accounts/{id}/rate-limits", manage(s.limitTenant("quota", 20, time.Minute, s.tenantProvider(
+		tenantProviderIn([]string{store.UpstreamProviderCodex}, http.HandlerFunc(s.upstreamAccountQuota))))))
 	s.mux.Handle("DELETE /admin/me/providers/{provider}/accounts/{id}", write(provider(s.cpaDelete)))
 
 	s.mux.Handle("GET /admin/me/egress-servers", read(http.HandlerFunc(s.egressServersJSON)))
@@ -341,16 +382,13 @@ func (s *Server) myProviders(w http.ResponseWriter, r *http.Request) {
 	for _, state := range guardStates {
 		guards[state.AccountID] = state
 	}
-	for _, provider := range []string{store.UpstreamProviderCodex, store.UpstreamProviderAnthropic, store.UpstreamProviderAntigravity} {
+	for _, provider := range s.tenantProviderNames() {
 		client := s.upstream
 		switch provider {
 		case store.UpstreamProviderAnthropic:
 			client = s.anthropic
 		case store.UpstreamProviderAntigravity:
 			client = s.antigravity
-		}
-		if client == nil {
-			continue
 		}
 		response.Providers = append(response.Providers, provider)
 		scoped := withAccountScope(r, accountScope{provider: provider, tenant: tenant})
@@ -572,6 +610,9 @@ type adminMarketplaceState struct {
 	MaxAccounts      int  `json:"max_accounts_per_user"`
 	MaxEgressServers int  `json:"max_egress_servers_per_user"`
 	MaxPlans         int  `json:"max_plans_per_user"`
+	// Providers are the ones a member can add accounts of, while the
+	// marketplace is enabled.
+	Providers []string `json:"providers,omitempty"`
 	// PendingReviews is the Owner's count of seller plans awaiting review.
 	PendingReviews int `json:"pending_reviews,omitempty"`
 }
@@ -588,7 +629,7 @@ func (s *Server) marketplaceState(ctx context.Context) adminMarketplaceState {
 	return adminMarketplaceState{
 		Enabled: true, MemberSuppliers: s.config.SuppliersEnabled && settings.AllowMemberSuppliers,
 		MaxAccounts: settings.MaxAccountsPerUser, MaxEgressServers: settings.MaxEgressServersPerUser,
-		MaxPlans: settings.MaxPlansPerUser,
+		MaxPlans: settings.MaxPlansPerUser, Providers: s.tenantProviderNames(),
 	}
 }
 

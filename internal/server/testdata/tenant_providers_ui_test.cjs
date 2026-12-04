@@ -30,7 +30,7 @@ class Element {
   reset() {}
 }
 
-function dashboard(role = "member", marketplace = {enabled: true, max_accounts_per_user: 2, max_egress_servers_per_user: 1}) {
+function dashboard(role = "member", marketplace = {enabled: true, max_accounts_per_user: 2, max_egress_servers_per_user: 1, providers: ["codex", "anthropic"]}) {
   const nodes = new Map(), root = new Element();
   const node = (id) => { if (!nodes.has(id)) { const value = new Element(); nodes.set(id, value); root.append(value); } return nodes.get(id); };
   const opened = [];
@@ -62,28 +62,26 @@ function dashboard(role = "member", marketplace = {enabled: true, max_accounts_p
   return {run, node, calls, responses, opened, form, context};
 }
 
-const listing = {
-  max_accounts_per_user: 2, max_egress_servers_per_user: 1, member_suppliers: false, account_count: 1, providers: ["codex", "anthropic"],
-  accounts: [{id: "a000000000000001", provider: "codex", credential_kind: "oauth", alias: "主力", email_masked: "a***@example.com", plan: "plus",
-    status: "available", cliproxy_status: "active", gateway_manual_status: "enabled", gateway_quota_status: "available", admin_suspended: false,
-    can_manage: true, concurrent_limit: 2, allocation_weight: 1, egress_server_id: "", request_count: 3, equivalent_cost_usd: "0.12"}],
-};
-
-test("members reach their providers and egress nodes only while the marketplace is enabled", () => {
+test("members reach their upstream pages and egress nodes only while the marketplace is enabled", () => {
   const member = dashboard();
-  assert.equal(member.run('sectionAllowed("providers")'), true);
+  assert.equal(member.run('sectionAllowed("upstream-accounts")'), true);
+  assert.equal(member.run('sectionAllowed("anthropic-accounts")'), true);
+  assert.equal(member.run('sectionAllowed("antigravity-accounts")'), false);
   assert.equal(member.run('sectionAllowed("egress-servers")'), true);
   assert.equal(member.run('sectionAllowed("tenant-providers")'), false);
-  assert.equal(member.run('sectionAllowed("upstream-accounts")'), false);
+  // "我的供应商" became the member's "上游账号" page.
+  assert.equal(member.run('Object.hasOwn(sectionTitles, "providers")'), false);
+  assert.equal(member.run("sectionAliases.providers.section"), "upstream-accounts");
   assert.equal(member.run("egressBase()"), "/admin/me/egress-servers");
   const closed = dashboard("member", {enabled: false});
-  assert.equal(closed.run('sectionAllowed("providers")'), false);
+  assert.equal(closed.run('sectionAllowed("upstream-accounts")'), false);
   assert.equal(closed.run('sectionAllowed("egress-servers")'), false);
   assert.equal(closed.run("egressAllowed()"), false);
   const owner = dashboard("owner");
-  assert.equal(owner.run('sectionAllowed("providers")'), false);
+  assert.equal(owner.run('sectionAllowed("upstream-accounts")'), true);
   assert.equal(owner.run('sectionAllowed("tenant-providers")'), true);
   assert.equal(owner.run('sectionAllowed("egress-servers")'), true);
+  assert.equal(owner.run('sectionAllowed("my-plans")'), false);
   assert.equal(owner.run("egressBase()"), "/admin/egress-servers");
 });
 
@@ -96,38 +94,32 @@ test("a member's egress page lists their own nodes", async () => {
   assert.equal(ui.run("egressServers[0].id"), "n1");
 });
 
-test("the provider list shows the member's accounts, limits and suppliers switch", async () => {
+test("the add panel follows the open tab, the account limit and the suppliers switch", () => {
   const ui = dashboard();
-  ui.responses.push(listing);
-  await ui.run("loadMyProviders()");
-  assert.equal(ui.calls[0].path, "/admin/me/providers");
+  ui.run('renderMemberUpstreamAdd({account_count: 1, max_accounts_per_user: 2, member_suppliers: false})');
+  assert.equal(ui.node("provider-add-title").textContent, "添加 Codex 账号");
   assert.match(ui.node("providers-summary").textContent, /已添加 1 \/ 2 个账号/);
-  const cards = ui.node("providers-list").querySelectorAll(".provider-card");
-  assert.equal(cards.length, 1);
-  assert.match(cards[0].textContent, /主力/);
-  assert.equal(ui.node("provider-add-provider").children.map((option) => option.attributes.value).join(","), "codex,anthropic");
   assert.equal(ui.node("provider-supplier-open").classList.contains("hidden"), true);
+  assert.equal(ui.node("provider-import-open").disabled, false);
   // Reauthorization is possible at the limit. The server checks new seats on registration.
-  ui.responses.push({...listing, account_count: 2});
-  await ui.run("loadMyProviders()");
+  ui.run('renderMemberUpstreamAdd({account_count: 2, max_accounts_per_user: 2, member_suppliers: true})');
   assert.equal(ui.node("provider-oauth-start").disabled, false);
   assert.equal(ui.node("provider-import-open").disabled, false);
+  assert.equal(ui.node("provider-supplier-open").classList.contains("hidden"), false);
   assert.equal(ui.node("provider-supplier-open").disabled, true);
+  // CPA learns an Antigravity account's address only during a login.
+  ui.run('upstreamAccountProvider = "antigravity"; renderMemberUpstreamAdd({account_count: 0, max_accounts_per_user: 2, member_suppliers: false})');
+  assert.equal(ui.node("provider-add-title").textContent, "添加 Antigravity 账号");
+  assert.equal(ui.node("provider-import-open").disabled, true);
+  // A provider the deployment does not offer the member adds nothing.
+  ui.form("provider-add-form", {egress_server_id: ""});
+  assert.throws(() => ui.run("providerAddChoice()"), /当前协议不能添加账号/);
+  assert.throws(() => dashboard("owner").run("providerAddChoice()"), /当前协议不能添加账号/);
 });
 
-test("a suspended account cannot be re-enabled by its member", async () => {
+test("logins start with the open tab and the chosen egress, poll, and explain a refusal", async () => {
   const ui = dashboard();
-  ui.responses.push({...listing, accounts: [{...listing.accounts[0], admin_suspended: true, gateway_manual_status: "manual_disabled"}]});
-  await ui.run("loadMyProviders()");
-  const card = ui.node("providers-list").querySelector(".provider-card");
-  assert.match(card.textContent, /管理员已停用/);
-  const toggle = card.querySelectorAll("button").find((button) => button.textContent === "启用");
-  assert.equal(toggle.disabled, true);
-});
-
-test("logins start with the chosen egress, poll, and explain a refusal", async () => {
-  const ui = dashboard();
-  ui.form("provider-add-form", {provider: "codex", egress_server_id: "node-1"});
+  ui.form("provider-add-form", {egress_server_id: "node-1"});
   ui.responses.push({id: "flow", url: "https://auth.openai.com/oauth/authorize?state=s", expires_in: 300});
   await ui.run("startProviderOAuth()");
   assert.deepEqual(ui.calls[0], {path: "/admin/me/providers/codex/oauth", method: "POST", body: {egress_server_id: "node-1"}});
@@ -146,16 +138,35 @@ test("logins start with the chosen egress, poll, and explain a refusal", async (
 
 for (const [present, message] of [[true, "该账号已存在，已重新授权。"], [false, "账号已添加。"]]) test(`a completed login reports ${message}`, async () => {
   const ui = dashboard();
-  ui.form("provider-add-form", {provider: "anthropic", egress_server_id: ""});
+  ui.run('upstreamAccountProvider = "anthropic";');
+  ui.form("provider-add-form", {egress_server_id: ""});
   ui.responses.push({id: "flow", url: "https://claude.ai/oauth/authorize?state=s", expires_in: 300});
   await ui.run("startProviderOAuth()");
+  assert.equal(ui.calls[0].path, "/admin/me/providers/anthropic/oauth");
   assert.deepEqual(ui.calls[0].body, {});
-  ui.run("notice = (text) => { globalThis.lastNotice = text; };");
-  ui.responses.push({status: "ok", account_id: "a000000000000001", already_present: present}, listing);
+  ui.run("notice = (text) => { globalThis.lastNotice = text; }; reloadMemberUpstreamAccounts = async (provider) => { globalThis.reloaded = provider; };");
+  ui.responses.push({status: "ok", account_id: "a000000000000001", already_present: present});
   await ui.run("pollProviderOAuth(providerOAuth)");
-  assert.equal(ui.calls.at(-1).path, "/admin/me/providers");
+  assert.equal(ui.run("reloaded"), "anthropic");
   assert.equal(ui.run("providerOAuth"), null);
   assert.equal(ui.run("lastNotice"), message);
+});
+
+test("imports and suppliers refuse a tab switched after the dialog opened", async () => {
+  const ui = dashboard();
+  ui.form("provider-add-form", {egress_server_id: ""});
+  ui.node("provider-import-dialog").close = () => {};
+  const form = ui.form("provider-import-form", {credentials: '{"refresh_token":"rt"}'});
+  form.dataset.provider = "codex";
+  ui.context.event = {currentTarget: form};
+  ui.run('upstreamAccountProvider = "anthropic";');
+  await assert.rejects(ui.run("submitProviderImport(event)"), /协议已切换/);
+  assert.equal(ui.calls.length, 0);
+  ui.run('upstreamAccountProvider = "codex"; reloadMemberUpstreamAccounts = async (provider) => { globalThis.reloaded = provider; };');
+  ui.responses.push({already_present: false});
+  await ui.run("submitProviderImport(event)");
+  assert.deepEqual(ui.calls[0], {path: "/admin/me/providers/codex/credentials", method: "POST", body: {refresh_token: "rt"}});
+  assert.equal(ui.run("reloaded"), "codex");
 });
 
 test("callback addresses must be the local redirect with one code and state", () => {
