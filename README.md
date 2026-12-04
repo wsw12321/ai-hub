@@ -48,7 +48,7 @@ Cloudflare Edge
       │                     身份、配额、审计和 usage 元数据
       │ 内部固定凭证
       ▼
-  CLIProxyAPI v8.1.1 + Gateway 插件
+  CLIProxyAPI v8.1.15 + Gateway 插件
       │ 每个凭证显式出口；无直接互联网路由
       ▼
   Squid 域名白名单出口
@@ -510,8 +510,8 @@ CI 检查通过后发布三个应用镜像，服务器按提交和 digest 拉取
 
 基础镜像由 [deploy/images.lock.env](deploy/images.lock.env) 中的 manifest digest
 锁定；CLIProxyAPI 的版本、commit、残余补丁和模型目录的 SHA-256 记录在
-[deploy/codex-compat/plugin.lock.json](deploy/codex-compat/plugin.lock.json)（当前为 `v8.1.1` / commit
-`6eb8554f0ede597b2aa3e508ffb3f111d3c2b9e6`）。镜像构建必须通过残余补丁的无 fuzz 应用、插件单测
+[deploy/codex-compat/plugin.lock.json](deploy/codex-compat/plugin.lock.json)（当前为 `v8.1.15` / commit
+`720de54a1f26acd9dc50b08ae7132ba5ba2fbc80`）。镜像构建必须通过残余补丁的无 fuzz 应用、插件单测
 与针对所产出二进制的端到端测试，部署使用 CI 产出的不可变镜像 digest。
 兼容层使用独立的 `CLIPROXY_RUNTIME_IMAGE` 锁定 Debian slim；Gateway 使用 `RUNTIME_IMAGE` 锁定 Alpine。
 此次版本升级的验证状态见 [v8.1.1 验证记录](docs/cpa-v8.1.1-validation.md)。生产切换及真实 OAuth 账号验收
