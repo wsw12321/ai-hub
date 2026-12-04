@@ -39,12 +39,12 @@ func (r *billingPlanTestRepository) ListBillingPlans(_ context.Context, includeI
 
 func (r *billingPlanTestRepository) CreateBillingPlan(_ context.Context, p store.CreateBillingPlanParams) (store.BillingPlan, error) {
 	r.creates = append(r.creates, p)
-	return store.BillingPlan{ID: "plan-1", Name: p.Name, PriceUSD: p.PriceUSD, Tier: p.Tier, AllowanceUSD: p.AllowanceUSD, MinPeriodCount: p.MinPeriodCount, Active: p.Active, Version: 1}, r.err
+	return store.BillingPlan{ID: "plan-1", Name: p.Name, PriceUSD: p.PriceUSD, Tier: p.Tier, AllowanceUSD: p.AllowanceUSD, AmountTiers: p.AmountTiers, MinPeriodCount: p.MinPeriodCount, Active: p.Active, Version: 1}, r.err
 }
 
 func (r *billingPlanTestRepository) UpdateBillingPlan(_ context.Context, p store.UpdateBillingPlanParams) (store.BillingPlan, error) {
 	r.updates = append(r.updates, p)
-	return store.BillingPlan{ID: p.PlanID, Name: p.Name, PriceUSD: p.PriceUSD, Tier: p.Tier, AllowanceUSD: p.AllowanceUSD, MinPeriodCount: p.MinPeriodCount, Active: p.Active, Version: p.Version + 1}, r.err
+	return store.BillingPlan{ID: p.PlanID, Name: p.Name, PriceUSD: p.PriceUSD, Tier: p.Tier, AllowanceUSD: p.AllowanceUSD, AmountTiers: p.AmountTiers, MinPeriodCount: p.MinPeriodCount, Active: p.Active, Version: p.Version + 1}, r.err
 }
 
 func (r *billingPlanTestRepository) DeleteBillingPlan(_ context.Context, p store.DeleteBillingPlanParams) (store.BillingPlan, error) {
@@ -318,7 +318,7 @@ func TestBillingPlanTransactionsUseOnlySessionIdentityAndReturnExactSnapshot(t *
 					t.Fatalf("purchase calls: %+v", repo.purchases)
 				}
 				p := repo.purchases[0]
-				if p.UserID != "self-1" || p.ActorUserID != "self-1" || p.ActorSessionID != "session-1" || p.PlanID != "plan-1" || p.PlanVersion != 2 || p.SubscriptionConfigVersion != 0 || p.PeriodCount != 3 || p.OperationID != planTestOperationID {
+				if p.UserID != "self-1" || p.ActorUserID != "self-1" || p.ActorSessionID != "session-1" || p.PlanID != "plan-1" || p.PlanVersion != 2 || p.SubscriptionConfigVersion != 0 || p.PeriodCount != 3 || p.Quantity != 1 || p.AmountUSD != "" || p.OperationID != planTestOperationID {
 					t.Fatalf("purchase parameters: %+v", p)
 				}
 			} else {
@@ -380,5 +380,99 @@ func TestBillingPurchaseRejectsRetiredSubscriptionVersion(t *testing.T) {
 	w := httptest.NewRecorder()
 	if _, ok := (&Server{}).decodeBillingPlanTransaction(w, billingPlanTestRequest(http.MethodPost, "/", body), true); ok || w.Code != 400 {
 		t.Fatalf("retired replacement version accepted: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestBillingPlanOwnerSetsCustomAmountTiers(t *testing.T) {
+	now := time.Now()
+	s, _ := newBillingSourceTestServer(t, store.UserRoleOwner, &now)
+	repo := &billingPlanTestRepository{}
+	s.billingPlanRepo = repo
+	const base = `{"operation_id":"` + planTestOperationID + `","channel_id":"` + planTestChannelID + `","reason":"Ten day plan","name":"Custom","tier":"custom","period_days":10,"min_period_count":1,"active":true,"model_ids":["gpt-test"],`
+	const tiers = `"amount_tiers":[{"threshold_usd":"10","multiplier":"1.5"},{"threshold_usd":"20","multiplier":"2"}]`
+	want := []store.BillingPlanAmountTier{{ThresholdUSD: "10", Multiplier: "1.5"}, {ThresholdUSD: "20", Multiplier: "2"}}
+	for _, route := range []struct{ method, path, body string }{
+		{http.MethodPost, "/admin/billing/plans", base + tiers + "}"},
+		{http.MethodPut, "/admin/billing/plans/plan-1", base + tiers + `,"version":1}`},
+	} {
+		r := billingPlanTestRequest(route.method, route.path, route.body)
+		addBillingSourceTestSession(t, r)
+		w := httptest.NewRecorder()
+		s.mux.ServeHTTP(w, r)
+		var result store.BillingPlan
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || !reflect.DeepEqual(result.AmountTiers, want) {
+			t.Fatalf("%s: %d %s", route.method, w.Code, w.Body)
+		}
+	}
+	if len(repo.creates) != 1 || repo.creates[0].ChannelID != planTestChannelID || !reflect.DeepEqual(repo.creates[0].AmountTiers, want) || repo.creates[0].PeriodDays != 10 || repo.creates[0].PriceUSD != "" || repo.creates[0].AllowanceUSD != "" {
+		t.Fatalf("create parameters: %+v", repo.creates)
+	}
+	if len(repo.updates) != 1 || repo.updates[0].ChannelID != planTestChannelID || !reflect.DeepEqual(repo.updates[0].AmountTiers, want) || repo.updates[0].Version != 1 {
+		t.Fatalf("update parameters: %+v", repo.updates)
+	}
+	for _, invalid := range []string{
+		`"amount_tiers":null`, `"amount_tiers":{}`, `"amount_tiers":[null]`,
+		`"amount_tiers":[{"threshold_usd":10,"multiplier":"1.5"}]`,
+		`"amount_tiers":[{"threshold_usd":"10","multiplier":null}]`,
+		`"amount_tiers":[{"threshold_usd":"10"}]`,
+		`"amount_tiers":[{"THRESHOLD_USD":"10","multiplier":"2"}]`,
+		`"amount_tiers":[{"threshold_usd":"10","multiplier":"2","multiplier":"1"}]`,
+		`"amount_tiers":[{"threshold_usd":"10","multiplier":"2","allowance_usd":"1000"}]`,
+		tiers + `,"price_usd":"1"`, tiers + `,"allowance_usd":"2"`,
+	} {
+		r := billingPlanTestRequest(http.MethodPost, "/", base+invalid+"}")
+		w := httptest.NewRecorder()
+		if _, ok := s.decodeBillingPlan(w, r, false); ok || w.Code != http.StatusBadRequest {
+			t.Errorf("invalid custom plan accepted: %s", invalid)
+		}
+	}
+	// The member-run seller protocol has its own field list.
+	r := billingPlanTestRequest(http.MethodPost, "/", `{"amount_tiers":[{"threshold_usd":"10","multiplier":"2"}]}`)
+	w := httptest.NewRecorder()
+	if _, ok := s.decodeSellerPlan(w, r, false); ok || !strings.Contains(w.Body.String(), "invalid_json") {
+		t.Fatalf("seller custom plan accepted: %s", w.Body)
+	}
+}
+
+func TestBillingPlanQuantityAndCustomAmountAtCheckout(t *testing.T) {
+	now := time.Now()
+	s, _ := newBillingSourceTestServer(t, store.UserRoleMember, &now)
+	repo := &billingPlanTestRepository{}
+	s.billingPlanRepo = repo
+	const amount = "20.000000000001"
+	for _, route := range []struct{ path, body string }{
+		{"/admin/billing/me/purchases", strings.TrimSuffix(planTestPurchase, "}") + `,"quantity":2,"amount_usd":"` + amount + `"}`},
+		{"/admin/billing/me/subscriptions/550e8400-e29b-41d4-a716-446655440001/renewals", strings.TrimSuffix(planTestRenewal, "}") + `,"amount_usd":"` + amount + `"}`},
+	} {
+		r := billingPlanTestRequest(http.MethodPost, route.path, route.body)
+		addBillingSourceTestSession(t, r)
+		w := httptest.NewRecorder()
+		s.mux.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", route.path, w.Code, w.Body)
+		}
+	}
+	if len(repo.purchases) != 1 || repo.purchases[0].Quantity != 2 || repo.purchases[0].PeriodCount != 3 || repo.purchases[0].AmountUSD != amount {
+		t.Fatalf("purchase parameters: %+v", repo.purchases)
+	}
+	if len(repo.renewals) != 1 || repo.renewals[0].AmountUSD != amount || repo.renewals[0].PeriodCount != 3 {
+		t.Fatalf("renewal parameters: %+v", repo.renewals)
+	}
+	for _, purchasing := range []bool{true, false} {
+		body := planTestRenewal
+		invalid := []string{`"amount_usd":20`, `"amount_usd":null`, `"amount_usd":""`, `"amount_usd":"0"`, `"amount_usd":"-1"`, `"amount_usd":"1e3"`, `"amount_usd":"0.0000000000001"`}
+		if purchasing {
+			body = planTestPurchase
+			invalid = append(invalid, `"quantity":0`, `"quantity":-1`, `"quantity":100`, `"quantity":null`, `"quantity":1.5`, `"quantity":"2"`)
+		} else {
+			invalid = append(invalid, `"quantity":1`)
+		}
+		for _, field := range invalid {
+			r := billingPlanTestRequest(http.MethodPost, "/", strings.TrimSuffix(body, "}")+","+field+"}")
+			w := httptest.NewRecorder()
+			if _, ok := s.decodeBillingPlanTransaction(w, r, purchasing); ok || w.Code != http.StatusBadRequest {
+				t.Errorf("invalid transaction accepted: %s", field)
+			}
+		}
 	}
 }

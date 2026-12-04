@@ -59,3 +59,47 @@ func TestBillingPlanTotalExactAndOverflow(t *testing.T) {
 		t.Fatalf("amount overflow accepted: %v", err)
 	}
 }
+
+func TestBillingPlanCustomAmountQuotes(t *testing.T) {
+	tiers, err := normalizeBillingPlanAmountTiers([]BillingPlanAmountTier{{"20", "2"}, {"10.00", "1.50"}})
+	if err != nil || tiers[0] != (BillingPlanAmountTier{"10", "1.5"}) {
+		t.Fatalf("normalize amount tiers = %v, %v", tiers, err)
+	}
+	plan := BillingPlan{AmountTiers: tiers}
+	for _, tc := range []struct{ amount, allowance string }{
+		{"0.01", "0.010000000000"},
+		{"10", "10.000000000000"},
+		{"10.000000000001", "15.000000000002"},
+		{"20", "30.000000000000"},
+		{"20.000000000001", "40.000000000002"},
+	} {
+		quote, err := quoteBillingPlanAmount(plan, tc.amount)
+		if err != nil || quote.PriceUSD != tc.amount || quote.AllowanceUSD != tc.allowance {
+			t.Errorf("quote for %s = %s / %s, %v", tc.amount, quote.PriceUSD, quote.AllowanceUSD, err)
+		}
+	}
+	for _, amount := range []string{"", "0", "-1", "1e2", "1.0000000000001", "999999999999999999"} {
+		if _, err := quoteBillingPlanAmount(plan, amount); !errors.Is(err, ErrInvalid) {
+			t.Errorf("unexpected quote for %q: %v", amount, err)
+		}
+	}
+	if _, err := quoteBillingPlanAmount(BillingPlan{}, "12"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("accepted custom amount for fixed-price plan: %v", err)
+	}
+	plan.AmountTiers = []BillingPlanAmountTier{{"0", "0.01"}}
+	if _, err := quoteBillingPlanAmount(plan, "0.000000000001"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("accepted zero rounded allowance: %v", err)
+	}
+}
+
+func TestBillingPlanAmountTierValidation(t *testing.T) {
+	for _, tiers := range [][]BillingPlanAmountTier{
+		{{"1.0", "2"}, {"1", "3"}},
+		{{"-1", "2"}}, {{"1e2", "2"}}, {{"", "2"}},
+		{{"1", "0"}}, {{"1", "-1"}}, {{"1", "1.1234567890123"}},
+	} {
+		if _, err := normalizeBillingPlanAmountTiers(tiers); !errors.Is(err, ErrInvalid) {
+			t.Errorf("accepted invalid amount tiers: %v, %v", tiers, err)
+		}
+	}
+}

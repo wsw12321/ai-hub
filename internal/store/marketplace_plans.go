@@ -138,14 +138,10 @@ func updateSellerPlanTx(ctx context.Context, tx *sql.Tx, params BillingWritePara
 	}
 	var current BillingPlan
 	var owner sql.NullString
-	var description, status string
 	var suspended bool
-	row := tx.QueryRowContext(ctx, `SELECT `+billingPlanColumns+`, seller_user_id, description, review_status, admin_suspended
+	row := tx.QueryRowContext(ctx, `SELECT version, deleted_at, active, seller_user_id, admin_suspended
 		FROM billing_plans WHERE id=$1 FOR UPDATE`, plan.ID)
-	var models []byte
-	if err := row.Scan(&current.ID, &current.Name, &current.PriceUSD, &current.Tier, &current.AllowanceUSD, &current.MinPeriodCount,
-		&current.Active, &current.Version, &current.CreatedAt, &current.UpdatedAt, &current.PeriodDays, &models, &current.DeletedAt,
-		&owner, &description, &status, &suspended); err != nil {
+	if err := row.Scan(&current.Version, &current.DeletedAt, &current.Active, &owner, &suspended); err != nil {
 		return BillingPlan{}, mapDBError("lock seller plan", err)
 	}
 	if !owner.Valid || owner.String != seller.SellerUserID {
@@ -350,8 +346,8 @@ func (s *Store) planProviderSummaries(ctx context.Context, planIDs []string) (ma
 // plans of active sellers. viewerUserID marks the viewer's own plans.
 func (s *Store) MarketPlans(ctx context.Context, viewerUserID string) ([]MarketPlan, error) {
 	// #nosec G202 -- planOnSaleSQL is a fixed SQL constant.
-	rows, err := s.db.QueryContext(ctx, `SELECT p.id,p.name,p.price_usd::text,p.tier,p.allowance_usd::text,p.min_period_count,p.active,
-			p.version,p.created_at,p.updated_at,p.period_days,p.model_ids,p.deleted_at,
+	rows, err := s.db.QueryContext(ctx, `SELECT p.id,p.name,COALESCE(p.price_usd::text,''),p.tier,COALESCE(p.allowance_usd::text,''),p.min_period_count,p.active,
+			p.version,p.created_at,p.updated_at,p.period_days,p.model_ids,p.deleted_at,p.amount_tiers,
 			p.seller_user_id IS NULL, COALESCE(NULLIF(u.display_name,''),u.username,''), p.description,
 			p.seller_user_id IS NOT DISTINCT FROM $1::uuid`+billingPlanChannelProjection+`
 		FROM billing_plans p LEFT JOIN users u ON u.id = p.seller_user_id
@@ -364,9 +360,9 @@ func (s *Store) MarketPlans(ctx context.Context, viewerUserID string) ([]MarketP
 	ids := make([]string, 0)
 	for rows.Next() {
 		var plan MarketPlan
-		var models, channel []byte
+		var models, tiers, channel []byte
 		if err := rows.Scan(&plan.ID, &plan.Name, &plan.PriceUSD, &plan.Tier, &plan.AllowanceUSD, &plan.MinPeriodCount, &plan.Active,
-			&plan.Version, &plan.CreatedAt, &plan.UpdatedAt, &plan.PeriodDays, &models, &plan.DeletedAt,
+			&plan.Version, &plan.CreatedAt, &plan.UpdatedAt, &plan.PeriodDays, &models, &plan.DeletedAt, &tiers,
 			&plan.Platform, &plan.SellerName, &plan.Description, &plan.Own, &channel); err != nil {
 			return nil, fmt.Errorf("scan market plan: %w", err)
 		}
@@ -375,6 +371,11 @@ func (s *Store) MarketPlans(ctx context.Context, viewerUserID string) ([]MarketP
 		}
 		if err := plan.decodeChannel(channel); err != nil {
 			return nil, fmt.Errorf("decode market plan channel: %w", err)
+		}
+		if tiers != nil {
+			if err := json.Unmarshal(tiers, &plan.AmountTiers); err != nil {
+				return nil, fmt.Errorf("decode market plan amount tiers: %w", err)
+			}
 		}
 		plan.Own = plan.Own && !plan.Platform
 		plan.Providers = []MarketPlanProviders{}
@@ -657,6 +658,7 @@ type MarketplaceSale struct {
 	BuyerName      string    `json:"buyer_name,omitempty"`
 	BuyerNumber    int       `json:"buyer_number"`
 	PeriodCount    int       `json:"period_count"`
+	Quantity       int       `json:"quantity"`
 	GrossUSD       string    `json:"gross_usd"`
 	CommissionRate string    `json:"commission_rate"`
 	CommissionUSD  string    `json:"commission_usd"`
@@ -683,7 +685,7 @@ type MarketplaceSales struct {
 // transaction, which already holds both billing account locks: the seller's
 // net becomes a cash lot of its own (plan_sale_income), and the sale is
 // recorded once per operation.
-func recordPlanSaleTx(ctx context.Context, tx *sql.Tx, params BillingWriteParams, plan BillingPlan, seller, buyer, subscriptionID, kind string, count int, gross string, buyerEntry int64, localOnly bool) (MarketplaceSale, error) {
+func recordPlanSaleTx(ctx context.Context, tx *sql.Tx, params BillingWriteParams, plan BillingPlan, seller, buyer, subscriptionID, kind string, count, quantity int, gross string, buyerEntry int64, localOnly bool) (MarketplaceSale, error) {
 	var sale MarketplaceSale
 	var rate string
 	if err := tx.QueryRowContext(ctx, `SELECT trim_scale(commission_rate)::text FROM marketplace_settings WHERE singleton FOR SHARE`).Scan(&rate); err != nil {
@@ -703,7 +705,7 @@ func recordPlanSaleTx(ctx context.Context, tx *sql.Tx, params BillingWriteParams
 		return sale, mapDBError("number plan buyer", err)
 	}
 	sale = MarketplaceSale{Kind: kind, PlanID: plan.ID, PlanName: plan.Name, PlanVersion: plan.Version, BuyerNumber: buyerNumber,
-		PeriodCount: count, GrossUSD: gross, CommissionRate: rate, CommissionUSD: commission, NetUSD: net, CreatedAt: params.At}
+		PeriodCount: count, Quantity: quantity, GrossUSD: gross, CommissionRate: rate, CommissionUSD: commission, NetUSD: net, CreatedAt: params.At}
 	var sellerEntry any
 	if billingPositive(net) {
 		var balance string
@@ -735,21 +737,21 @@ func recordPlanSaleTx(ctx context.Context, tx *sql.Tx, params BillingWriteParams
 	}
 	if err := tx.QueryRowContext(ctx, `INSERT INTO marketplace_sales
 			(operation_id, kind, plan_id, plan_version, seller_user_id, buyer_user_id, buyer_number, subscription_id,
-			 period_count, gross_usd, commission_rate, commission_usd, net_usd, buyer_ledger_entry_id, seller_ledger_entry_id, created_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::numeric,$11::numeric,$12::numeric,$13::numeric,$14,$15,$16) RETURNING id`,
+			 period_count, gross_usd, commission_rate, commission_usd, net_usd, buyer_ledger_entry_id, seller_ledger_entry_id, created_at, quantity)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::numeric,$11::numeric,$12::numeric,$13::numeric,$14,$15,$16,$17) RETURNING id`,
 		params.OperationID, kind, plan.ID, plan.Version, seller, buyer, buyerNumber, subscriptionID, count, gross, rate,
-		commission, net, buyerEntry, sellerEntry, params.At).Scan(&sale.ID); err != nil {
+		commission, net, buyerEntry, sellerEntry, params.At, quantity).Scan(&sale.ID); err != nil {
 		return sale, mapDBError("record plan sale", err)
 	}
 	return sale, appendBillingAuditTx(ctx, tx, params, "marketplace.plan_sold", "billing_plan", plan.ID, map[string]any{
-		"operation_id": params.OperationID, "kind": kind, "plan_version": plan.Version, "seller_user_id": seller,
+		"operation_id": params.OperationID, "kind": kind, "plan_version": plan.Version, "seller_user_id": seller, "quantity": quantity, "period_count": count,
 		"buyer_user_id": buyer, "gross_usd": gross, "commission_rate": rate, "commission_usd": commission, "net_usd": net,
 	})
 }
 
 const marketplaceSaleColumns = `m.id, m.kind, m.plan_id::text, p.name, m.plan_version, m.seller_user_id::text,
 	COALESCE(NULLIF(su.display_name,''),su.username), m.buyer_user_id::text, COALESCE(NULLIF(bu.display_name,''),bu.username),
-	m.buyer_number, m.period_count, m.gross_usd::text, trim_scale(m.commission_rate)::text, m.commission_usd::text,
+	m.buyer_number, m.period_count, m.quantity, m.gross_usd::text, trim_scale(m.commission_rate)::text, m.commission_usd::text,
 	m.net_usd::text, m.created_at`
 
 const marketplaceSaleJoins = ` FROM marketplace_sales m JOIN billing_plans p ON p.id = m.plan_id
@@ -798,7 +800,7 @@ func (s *Store) marketplaceSales(ctx context.Context, where string, args []any, 
 	for rows.Next() {
 		var sale MarketplaceSale
 		if err := rows.Scan(&sale.ID, &sale.Kind, &sale.PlanID, &sale.PlanName, &sale.PlanVersion, &sale.SellerUserID,
-			&sale.SellerName, &sale.BuyerUserID, &sale.BuyerName, &sale.BuyerNumber, &sale.PeriodCount, &sale.GrossUSD,
+			&sale.SellerName, &sale.BuyerUserID, &sale.BuyerName, &sale.BuyerNumber, &sale.PeriodCount, &sale.Quantity, &sale.GrossUSD,
 			&sale.CommissionRate, &sale.CommissionUSD, &sale.NetUSD, &sale.CreatedAt); err != nil {
 			return result, fmt.Errorf("scan marketplace sale: %w", err)
 		}

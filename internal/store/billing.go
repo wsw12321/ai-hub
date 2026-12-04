@@ -633,6 +633,10 @@ func reserveBillingTx(ctx context.Context, tx *sql.Tx, params BillingReservation
 		return BillingReservation{}, &NoUpstreamAccountError{EmptySubscriptionLayers: emptyLayers}
 	}
 	ruleVersion := fundingRuleVersion(layers)
+	forward, err := forwardingFundingLayers(layers, ruleVersion)
+	if err != nil {
+		return BillingReservation{}, err
+	}
 	// group_id is provisional under rules 4 and 5: the first group layer
 	// until settlement binds the layer whose pool served the request.
 	var groupID, groupPeriodID any
@@ -691,9 +695,9 @@ func reserveBillingTx(ctx context.Context, tx *sql.Tx, params BillingReservation
 	if err := recordFundingLayersTx(ctx, tx, reservation, layers, planScopes); err != nil {
 		return BillingReservation{}, err
 	}
-	reservation.AllocationGroups = make([]UpstreamAllocationGroup, 0, len(layers))
-	reservation.AllocationLayerKinds = make([]string, 0, len(layers))
-	for _, layer := range layers {
+	reservation.AllocationGroups = make([]UpstreamAllocationGroup, 0, len(forward))
+	reservation.AllocationLayerKinds = make([]string, 0, len(forward))
+	for _, layer := range forward {
 		reservation.AllocationGroups = append(reservation.AllocationGroups, layer.allocationGroup())
 		reservation.AllocationLayerKinds = append(reservation.AllocationLayerKinds, layer.layerKind())
 	}

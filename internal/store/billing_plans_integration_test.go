@@ -392,7 +392,8 @@ func TestBillingPlanConcurrentReplayPostgresIntegration(t *testing.T) {
 	f := newBillingPlanFixture(t)
 	f.fund(t, "100")
 	p := f.plan(t, BillingTierDay, 1)
-	params := f.purchase(t, p, 0, 1)
+	params := f.purchase(t, p, 0, 3)
+	params.Quantity = 2
 	var wg sync.WaitGroup
 	results := make(chan BillingPlanTransaction, 8)
 	failures := make(chan error, 8)
@@ -425,8 +426,8 @@ func TestBillingPlanConcurrentReplayPostgresIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !equalAllocationDecimal(s.BalanceUSD, "98") {
-		t.Fatalf("replay charged repeatedly: %s", s.BalanceUSD)
+	if !equalAllocationDecimal(s.BalanceUSD, "88") || len(s.Subscriptions) != 2 {
+		t.Fatalf("concurrent purchase created %d subscriptions, balance %s", len(s.Subscriptions), s.BalanceUSD)
 	}
 }
 
@@ -671,4 +672,56 @@ func readBillingPlanTestState(f *billingPlanFixture, id string) (BillingSubscrip
 		}
 	}
 	return BillingSubscriptionState{}, ErrNotFound
+}
+
+func TestBillingPlanCustomCatalogPostgresIntegration(t *testing.T) {
+	f := newBillingPlanFixture(t)
+	write := CreateBillingPlanParams{
+		BillingWriteParams: billingIntegrationWrite(t, f.actor.ID, "tiered plan", f.now),
+		Name:               "Flexible 10-day plan", Tier: BillingTierCustom, PeriodDays: 10, Active: true,
+		ModelIDs:    billingIntegrationSubscriptionModels(t, f.ctx, f.s),
+		AmountTiers: []BillingPlanAmountTier{{"20.00", "2"}, {"10", "1.5"}},
+	}
+	p, err := f.s.CreateBillingPlan(f.ctx, write)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.AmountTiers) != 2 || p.AmountTiers[0].ThresholdUSD != "10" || p.PriceUSD != "" || p.AllowanceUSD != "" {
+		t.Fatalf("unexpected custom plan: %+v", p)
+	}
+	plans, err := f.s.ListBillingPlans(f.ctx, false)
+	if err != nil || len(plans) != 1 || len(plans[0].AmountTiers) != 2 {
+		t.Fatalf("platform catalog = %+v, %v", plans, err)
+	}
+	market, err := f.s.MarketPlans(f.ctx, f.user.ID)
+	if err != nil || len(market) != 1 || len(market[0].AmountTiers) != 2 || !market[0].Platform {
+		t.Fatalf("marketplace catalog = %+v, %v", market, err)
+	}
+	edit := f.edit(t, p)
+	edit.AmountTiers = write.AmountTiers
+	unchanged, err := f.s.UpdateBillingPlan(f.ctx, edit)
+	if err != nil || unchanged.Version != p.Version {
+		t.Fatalf("equivalent tiers changed version: %+v, %v", unchanged, err)
+	}
+	edit = f.edit(t, p)
+	edit.AmountTiers = []BillingPlanAmountTier{{"20", "3"}}
+	changed, err := f.s.UpdateBillingPlan(f.ctx, edit)
+	if err != nil || changed.Version != p.Version+1 {
+		t.Fatalf("tier edit = %+v, %v", changed, err)
+	}
+	edit = f.edit(t, changed)
+	edit.PriceUSD, edit.AllowanceUSD = "3", "5"
+	fixed, err := f.s.UpdateBillingPlan(f.ctx, edit)
+	if err != nil || fixed.Version != changed.Version+1 || len(fixed.AmountTiers) != 0 {
+		t.Fatalf("convert to fixed-price = %+v, %v", fixed, err)
+	}
+	replayed, err := f.s.CreateBillingPlan(f.ctx, write)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertBillingPlanReplay(t, p, replayed)
+	write.AmountTiers[0].Multiplier = "3"
+	if _, err := f.s.CreateBillingPlan(f.ctx, write); !errors.Is(err, ErrConflict) {
+		t.Fatalf("replayed different custom pricing: %v", err)
+	}
 }

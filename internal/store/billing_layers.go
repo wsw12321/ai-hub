@@ -36,6 +36,9 @@ type fundingLayer struct {
 	groupPeriodID        string
 	subscriptionID       string
 	subscriptionPeriodID string
+	// Used only to identify identical subscription pools when forwarding.
+	planID     string
+	thirdParty bool
 	// tenant marks a layer whose accounts belong to members (self-use or a
 	// seller plan). It is not persisted: only the forward path reads it.
 	tenant      bool
@@ -181,20 +184,49 @@ func fundingLayersTx(ctx context.Context, tx *sql.Tx, params BillingReservationP
 			return nil, nil, fmt.Errorf("%w: plan account pool exceeds the forwarding limit", ErrInvalid)
 		}
 		layers = append(layers, fundingLayer{kind: FundingLayerSubscription, subscriptionID: subscription.source.SubscriptionID,
-			subscriptionPeriodID: subscription.source.PeriodID, tenant: subscription.sellerUserID != "", accountIDs: ids})
+			subscriptionPeriodID: subscription.source.PeriodID, planID: subscription.planID, thirdParty: subscription.thirdParty,
+			tenant: subscription.sellerUserID != "", accountIDs: ids})
 	}
 	// Personal funds are not narrowed to a pool; CPA's per-user eligibility
 	// callback decides, exactly as for a request without group funding.
 	if personal || params.BillingMode == BillingModeInternalZero {
 		layers = append(layers, fundingLayer{kind: FundingLayerPersonal, allAccounts: true})
 	}
-	if fundingRuleVersion(layers) == 5 && len(layers) > MaxFundingLayers {
-		return nil, nil, fmt.Errorf("%w: too many funding layers for one request", ErrInvalid)
-	}
 	for i := range layers {
 		layers[i].position = i + 1
 	}
 	return layers, empty, nil
+}
+
+// Under rule 5 the CPA wire limit applies to forwarding, while settlement
+// needs every independently purchased period. For overflowing requests keep
+// the highest-priority subscription in each identical pool as its live
+// eligibility check. Account IDs are ordered by the pool queries.
+func forwardingFundingLayers(layers []fundingLayer, ruleVersion int) ([]fundingLayer, error) {
+	if len(layers) <= MaxFundingLayers || (ruleVersion == 4 && len(layers) == MaxFundingLayers+1) {
+		return layers, nil
+	}
+	type poolKey struct {
+		planID     string
+		thirdParty bool
+		accounts   string
+	}
+	seen := make(map[poolKey]bool)
+	forward := make([]fundingLayer, 0, MaxFundingLayers)
+	for _, layer := range layers {
+		if layer.layerKind() == FundingLayerSubscription {
+			key := poolKey{layer.planID, layer.thirdParty, strings.Join(layer.accountIDs, ",")}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+		}
+		if len(forward) == MaxFundingLayers {
+			return nil, fmt.Errorf("%w: too many funding layers for one request", ErrInvalid)
+		}
+		forward = append(forward, layer)
+	}
+	return forward, nil
 }
 
 // upstreamProviderOrDefault normalizes a reservation's provider; empty is Codex.
