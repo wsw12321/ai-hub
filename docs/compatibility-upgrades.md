@@ -289,6 +289,55 @@ Gateway 用与 Owner 查询相同的非自动读数写入额度守卫，并要�
 6. 运行 `./scripts/test-cpa-plugin-image.sh`，然后按[路线图第 3 步](cpa-plugin-roadmap.md#3-维护窗口内的真实账号验收)
    的清单做真实账号冒烟。
 
+第 1 步可以用脚本完成：
+
+```sh
+scripts/cpa-upgrade.py --dry-run          # 只解析目标版本并输出报告
+scripts/cpa-upgrade.py                    # 升级到当前主版本内的最新 tag
+scripts/cpa-upgrade.py --tag v8.1.14      # 升级到指定 tag
+```
+
+脚本用 `git ls-remote` 列出上游 tag，取锁定主版本内最新的 `vX.Y.Z`（预发布 tag 与更高的主版本
+不会自动选中：主版本变化会改变 Go 模块路径）。它浅拉取锁定提交与目标 tag，计算新模型目录的
+SHA-256，然后改写上面第 1 步列出的全部位置，并用仓库锁定的 Go 工具链运行 `go get` 与
+`go mod tidy`（`GOTOOLCHAIN` 固定为根 `go.mod` 的 `toolchain`，上游要求更新的 Go 时直接失败，
+不会下载别的工具链）。README 中“当前为 …”的表述也一起更新。脚本只改文本，不编译也不运行
+上游代码。它输出的报告包括：
+
+- 残余补丁能否在新提交上无 fuzz 应用（`git apply --check`）；
+- 锁定的旧 tag 是否仍指向锁定的提交、上游 `LICENSE` 是否变化；
+- Codex、Claude、Antigravity 三类 Provider 的模型目录增删；
+- 按入口脚本的排除规则与 `AntigravityModels()` 推算的、会让 `TestAntigravityModelCatalog` 失败的
+  Antigravity 新模型，以及被上游删除的已定价模型。
+
+第 2 步之后仍需人工完成。
+
+#### 每日自动提案
+
+`.github/workflows/cpa-upgrade.yml` 每天 02:17 UTC（北京时间 10:17）在 `main` 上运行一次上面的
+脚本，也可以在 Actions 页面手动运行并指定 tag。发现新版本时：
+
+1. 运行 `scripts.tests.test_cpa_plugin_deploy`。失败不会阻止提案，报告中会注明。
+2. 以 `github-actions[bot]` 提交到 `automation/cpa-<tag>` 分支并推送。
+3. 以 `workflow_dispatch` 在该分支上启动 `ci` workflow。用 `GITHUB_TOKEN` 创建的 PR 不会触发
+   `pull_request` 事件，所以由这一步显式启动；检查结果挂在该提交上，PR 中照常显示。镜像构建
+   会运行残余补丁测试、CPA 插件宿主测试、插件单测和全部端到端测试。这次运行不在 `main` 上，
+   `publish-images` 不会执行，不会发布任何镜像。
+4. 以报告为正文打开 PR `Upgrade CPA to <tag>`。
+5. 关闭只含机器人提交的旧提案并删除其分支；含人工提交的旧提案保持打开，只留言指向新提案。
+
+每个 tag 只提一次：同名分支已有 PR（无论打开、合并还是关闭）时，workflow 什么也不做，所以关闭
+某个版本的提案就等于决定跳过它。分支已推送但 PR 没有创建成功时，下一次运行会补开 PR。
+
+持有写权限的 job（`contents`、`pull-requests`、`actions` 写）只运行脚本和一致性测试，不构建、
+不运行上游代码；上游代码只在 `ci` 的只读 token 下构建和测试。所有 action 固定到提交 SHA，
+手动输入的 tag 只经环境变量传给脚本。PR 不会自动合并，锁文件的 `automatic_updates` 仍为
+`false`：部署使用的 CPA 版本始终是一个经过评审的固定提交。
+
+仓库需要打开 Settings → Actions → General → “Allow GitHub Actions to create and approve pull
+requests”，否则分支会推送、CI 会启动，但 PR 创建失败，workflow 报错并提示这一设置。公开仓库
+60 天没有活动时，GitHub 会暂停定时 workflow，需要在 Actions 页面重新启用。
+
 作为参照，2026-11-12 对 v8.0.67 做了一次实际演练。v8.0.59 到 v8.0.67 之间上游改了
 289 个文件，其中调度与插件接口所在的 `conductor_selection.go` 改了 648 行。插件源码
 未作任何修改，针对 v8.0.67 编译后单测、竞态检测和 9 组端到端测试全部通过。残余补丁
