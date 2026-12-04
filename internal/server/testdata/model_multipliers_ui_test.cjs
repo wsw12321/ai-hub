@@ -225,3 +225,20 @@ test("ledger displays model and channel snapshots with a legacy fallback", () =>
   assert.match(ui.nodes.get("billing-ledger-rows").textContent, /模型倍率 1\.0×/);
   assert.doesNotMatch(ui.nodes.get("billing-ledger-rows").textContent, /渠道 默认渠道/);
 });
+
+test("ledger shows the list total behind a discounted plan purchase", () => {
+  const ui = dashboard();
+  ui.run(`renderBillingLedger({ledger_entries: [
+    {entry_type:"plan_purchase", amount_usd:"24.000000000000", reason:"购买套餐", transaction_snapshot:{total_usd:"24.000000000000",
+      discount:{ratio:"0.8", revision:3, unit_price_usd:"8.000000000000", list_total_usd:"30.000000000000"}}},
+    {entry_type:"plan_renewal", amount_usd:"10", reason:"续费套餐", transaction_snapshot:{total_usd:"10"}},
+    {entry_type:"official_discount", reason:"官方折扣变更", transaction_snapshot:{enabled:true, ratio:"0.85", revision:4}}]})`);
+  const rows = ui.nodes.get("billing-ledger-rows").children;
+  assert.equal(rows.length, 3);
+  assert.match(rows[0].textContent, /购买订阅/);
+  assert.match(rows[0].textContent, /原价 US\$30\.00 · 官方 8 折 · 节省 US\$6\.00/);
+  assert.equal(rows[0].querySelector("del").textContent, "US$30.00");
+  assert.doesNotMatch(rows[1].textContent, /原价|官方/);
+  assert.match(rows[2].textContent, /官方折扣调整/);
+  assert.match(rows[2].textContent, /已开启 · 官方 8\.5 折 · 版本 4/);
+});

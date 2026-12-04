@@ -4764,3 +4764,156 @@ details.collapsible[open] > summary::before,
   .egress-domains-actions { flex-direction: column-reverse; align-items: stretch; }
 }
 @media (prefers-reduced-motion: reduce) { .egress-domains > summary { transition: none; } }
+
+/* Official discount: discounted plan prices, the promotion banner and the
+   Owner's setting. Colors come from theme tokens only, so dark mode follows. */
+.status-badge[data-status="discount"] {
+  border-color: rgb(var(--danger-rgb) / 32%);
+  color: var(--danger);
+  background: rgb(var(--danger-rgb) / 8%);
+}
+.billing-plan-card[data-discount] {
+  border-color: rgb(var(--accent-rgb) / 42%);
+  background:
+    radial-gradient(circle at 100% 0%, rgb(var(--accent-rgb) / 13%), transparent 46%),
+    linear-gradient(180deg, rgb(var(--accent-rgb) / 4%), transparent 55%),
+    var(--surface-soft);
+  box-shadow: 0 0 0 1px rgb(var(--accent-rgb) / 8%), var(--shadow-sm);
+}
+.billing-plan-card[data-discount] header { justify-content: flex-start; }
+.billing-plan-card[data-discount] header h4 { margin-right: auto; }
+.billing-plan-card .billing-plan-price.discounted {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .1rem .5rem;
+}
+.billing-plan-card .price-original,
+.billing-purchase-summary .price-original,
+#billing-purchase-plan .price-original,
+.billing-ledger-discount del {
+  color: var(--muted);
+  font-weight: 500;
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+.billing-plan-card .price-original { font-size: .95rem; }
+.billing-plan-card .price-current {
+  color: var(--accent-text);
+  font-size: 1.55rem;
+  font-weight: 800;
+  letter-spacing: -.01em;
+}
+.billing-plan-card .price-period { color: var(--muted); font-size: .9rem; font-weight: 600; }
+.billing-plan-card .price-saving {
+  margin-top: -.3rem;
+  color: var(--success);
+  font-weight: 650;
+}
+#billing-purchase-plan.discounted {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .1rem .4rem;
+}
+#billing-purchase-plan .price-current { color: var(--accent-text); font-weight: 800; }
+#billing-purchase-plan .price-discount-note { color: var(--danger); font-weight: 650; }
+.billing-purchase-summary .billing-purchase-discount {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .1rem .4rem;
+  color: var(--success);
+  font-size: .9rem;
+  font-weight: 600;
+}
+.billing-ledger-discount { color: var(--success); }
+
+.promotion-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: .75rem;
+  margin-bottom: 1.2rem;
+  border: 1px solid rgb(var(--accent-rgb) / 30%);
+  border-left: 4px solid var(--accent);
+  border-radius: var(--radius-lg);
+  padding: .8rem .6rem .8rem 1.1rem;
+  background:
+    radial-gradient(circle at 100% 0%, rgb(var(--danger-rgb) / 9%), transparent 38%),
+    radial-gradient(circle at 0% 100%, rgb(var(--accent-rgb) / 12%), transparent 45%),
+    var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+.promotion-banner-items {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: .4rem;
+}
+/* Inline flow: on a narrow screen the text wraps beside the badge. */
+.promotion-item {
+  margin: 0;
+  color: var(--text);
+  font-size: .9rem;
+  line-height: 1.75;
+}
+.promotion-item .status-badge {
+  display: inline-flex;
+  min-width: 4.9rem;
+  justify-content: center;
+  margin-right: .6rem;
+  vertical-align: .06em;
+}
+.promotion-link { margin-left: .6rem; font-weight: 650; white-space: nowrap; }
+.promotion-rate { white-space: nowrap; }
+.promotion-banner .promotion-banner-close {
+  flex: 0 0 auto;
+  width: 2rem;
+  min-height: 2rem;
+  margin: -.2rem 0;
+  padding: 0;
+  border-color: transparent;
+  color: var(--muted);
+  background: transparent;
+  font-size: 1.25rem;
+  font-weight: 500;
+  line-height: 1;
+}
+.promotion-banner .promotion-banner-close:hover { color: var(--text); background: var(--hover); }
+
+.official-discount-panel .panel-heading { flex-wrap: wrap; margin-bottom: .9rem; }
+.official-discount-panel .panel-heading > div { flex: 1 1 20rem; }
+.official-discount-panel .panel-heading p { margin: .3rem 0 0; }
+.official-discount-form {
+  display: grid;
+  grid-template-columns: auto minmax(7rem, 10rem) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: .75rem 1rem;
+}
+.official-discount-form .official-discount-toggle { align-self: center; margin: 0; color: var(--text); }
+.official-discount-form .official-discount-ratio { margin: 0; }
+.official-discount-form .official-discount-ratio input { font-variant-numeric: tabular-nums; }
+.official-discount-form .official-discount-preview {
+  align-self: end;
+  min-height: 2.65rem;
+  display: flex;
+  align-items: center;
+  margin: 0;
+  border: 1px dashed var(--line-strong);
+  border-radius: .65rem;
+  padding: .45rem .8rem;
+  color: var(--text);
+  background: var(--surface-soft);
+  font-variant-numeric: tabular-nums;
+}
+.official-discount-form .official-discount-preview[data-kind="error"] { color: var(--danger); }
+.official-discount-form .actions { margin-top: 0; }
+.official-discount-form .form-message { grid-column: 1 / -1; margin: 0; }
+@media (max-width: 760px) {
+  .official-discount-form { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
+  .promotion-banner { padding-left: .9rem; }
+  .promotion-item { font-size: .86rem; }
+}
+@media (max-width: 850px) {
+  .promotion-banner .promotion-banner-close { width: 2.75rem; min-height: 2.75rem; margin: -.45rem -.2rem -.45rem 0; }
+}

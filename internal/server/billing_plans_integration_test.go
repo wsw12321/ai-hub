@@ -323,3 +323,225 @@ func TestBillingPlansPostgresHTTPIntegration(t *testing.T) {
 		t.Fatalf("member purchase affected owner: %+v %v", ownerState, err)
 	}
 }
+
+func TestOfficialDiscountPostgresHTTPIntegration(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	pgConfig, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := stdlib.OpenDB(*pgConfig)
+	defer admin.Close()
+	schema := "official_discount_http_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := admin.ExecContext(context.Background(), "DROP SCHEMA "+schema+" CASCADE"); err != nil {
+			t.Error(err)
+		}
+	}()
+	pgConfig.RuntimeParams["search_path"] = schema
+	repository := store.New(stdlib.OpenDB(*pgConfig))
+	defer repository.Close()
+	if err := repository.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := repository.CreateUser(ctx, store.CreateUserParams{Username: "discount-owner", DisplayName: "Owner", Role: store.UserRoleOwner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, err := repository.CreateUser(ctx, store.CreateUserParams{Username: "discount-member", DisplayName: "Member", Role: store.UserRoleMember})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{
+		store: repository, mux: http.NewServeMux(), logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		config: config.Config{UsagePricing: config.UsagePricing{Models: map[string]config.ModelPricing{"gpt-test": {}}}, RPOrigins: []string{"https://gateway.example"}, TokenPepper: []byte(strings.Repeat("p", 32)), ReauthMaxAge: 5 * time.Minute},
+	}
+	if err := repository.SyncModelAccessCatalog(ctx, s.config.UsagePricing.ManageableModelNames()); err != nil {
+		t.Fatal(err)
+	}
+	s.routes()
+	now := time.Now().UTC()
+	newSession := func(userID string, verified bool) string {
+		t.Helper()
+		token, err := security.GenerateOpaqueToken(security.SessionToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest, err := security.PepperTokenDigest(s.config.TokenPepper, token.Digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session, err := repository.CreateSession(ctx, store.CreateSessionParams{
+			UserID: userID, TokenHash: digest[:], CSRFSecret: []byte(strings.Repeat("c", 32)),
+			CreatedAt: now, IdleExpiresAt: now.Add(time.Hour), AbsoluteExpiresAt: now.Add(time.Hour),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if verified {
+			if err := repository.MarkSessionVerified(ctx, session.ID, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return token.Token
+	}
+	ownerToken, memberToken := newSession(owner.ID, true), newSession(member.ID, true)
+	send := func(method, path string, body any, token string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		raw := ""
+		if body != nil {
+			encoded, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw = string(encoded)
+		}
+		r := billingPlanTestRequest(method, path, raw)
+		if token != "" {
+			r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: token})
+		}
+		w := httptest.NewRecorder()
+		s.mux.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%s %s: status=%d want=%d body=%s", method, path, w.Code, status, w.Body)
+		}
+		return w
+	}
+	type promotions struct {
+		Promotions struct {
+			OfficialDiscount *store.OfficialDiscount `json:"official_discount"`
+			DefaultChannel   *store.BillingChannel   `json:"default_channel"`
+		} `json:"promotions"`
+	}
+	type catalog struct {
+		Plans            []store.BillingPlan     `json:"plans"`
+		OfficialDiscount *store.OfficialDiscount `json:"official_discount"`
+	}
+	readState := func(token string) promotions {
+		t.Helper()
+		var state promotions
+		if err := json.Unmarshal(send(http.MethodGet, "/admin/state", nil, token, http.StatusOK).Body.Bytes(), &state); err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	readCatalog := func(token string) catalog {
+		t.Helper()
+		var value catalog
+		if err := json.Unmarshal(send(http.MethodGet, "/admin/billing/plans", nil, token, http.StatusOK).Body.Bytes(), &value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+
+	initial := readState(memberToken).Promotions
+	if initial.OfficialDiscount == nil || initial.OfficialDiscount.Enabled || initial.OfficialDiscount.Ratio != "1" || initial.OfficialDiscount.Revision != 1 ||
+		initial.DefaultChannel == nil || !initial.DefaultChannel.IsDefault {
+		t.Fatalf("initial promotions: %+v", initial)
+	}
+	if listed := readCatalog(memberToken); listed.OfficialDiscount == nil || listed.OfficialDiscount.Revision != 1 || len(listed.Plans) != 0 {
+		t.Fatalf("initial catalog: %+v", listed)
+	}
+
+	discountBody := map[string]any{"enabled": true, "ratio": "0.80", "revision": 1, "operation_id": uuid.NewString()}
+	send(http.MethodPut, "/admin/billing/official-discount", discountBody, memberToken, http.StatusForbidden)
+	unverified := send(http.MethodPut, "/admin/billing/official-discount", discountBody, newSession(owner.ID, false), http.StatusForbidden)
+	if !strings.Contains(unverified.Body.String(), "recent_identity_verification_required") {
+		t.Fatalf("unverified owner: %s", unverified.Body)
+	}
+	written := send(http.MethodPut, "/admin/billing/official-discount", discountBody, ownerToken, http.StatusOK)
+	var saved struct {
+		OfficialDiscount store.OfficialDiscount `json:"official_discount"`
+	}
+	if err := json.Unmarshal(written.Body.Bytes(), &saved); err != nil || !saved.OfficialDiscount.Enabled || saved.OfficialDiscount.Ratio != "0.8" || saved.OfficialDiscount.Revision != 2 {
+		t.Fatalf("saved discount: %s %v", written.Body, err)
+	}
+	if replay := send(http.MethodPut, "/admin/billing/official-discount", discountBody, ownerToken, http.StatusOK); replay.Body.String() != written.Body.String() {
+		t.Fatalf("discount replay changed: %s != %s", replay.Body, written.Body)
+	}
+	discountBody["operation_id"] = uuid.NewString()
+	if stale := send(http.MethodPut, "/admin/billing/official-discount", discountBody, ownerToken, http.StatusConflict); !strings.Contains(stale.Body.String(), "official_discount_conflict") {
+		t.Fatalf("stale revision: %s", stale.Body)
+	}
+	discountBody["ratio"], discountBody["revision"] = "1.5", 2
+	if invalid := send(http.MethodPut, "/admin/billing/official-discount", discountBody, ownerToken, http.StatusBadRequest); !strings.Contains(invalid.Body.String(), "invalid_official_discount") {
+		t.Fatalf("invalid ratio: %s", invalid.Body)
+	}
+
+	planResponse := send(http.MethodPost, "/admin/billing/plans", map[string]any{
+		"operation_id": uuid.NewString(), "reason": "Discount launch", "name": "Daily", "price_usd": "2.5", "tier": "day",
+		"model_ids": []string{"gpt-test"}, "allowance_usd": "10", "min_period_count": 1, "active": true,
+		"channel_id": initial.DefaultChannel.ID,
+	}, ownerToken, http.StatusOK)
+	var plan store.BillingPlan
+	if err := json.Unmarshal(planResponse.Body.Bytes(), &plan); err != nil {
+		t.Fatal(err)
+	}
+	send(http.MethodPost, "/admin/billing/users/"+member.ID+"/adjustments", map[string]any{
+		"operation_id": uuid.NewString(), "reason": "Discount funds", "usd_amount": "100",
+	}, ownerToken, http.StatusOK)
+
+	state := readState(memberToken).Promotions
+	listed := readCatalog(memberToken)
+	if state.OfficialDiscount == nil || !state.OfficialDiscount.Active() || state.OfficialDiscount.Ratio != "0.8" || state.OfficialDiscount.Revision != 2 ||
+		listed.OfficialDiscount == nil || *listed.OfficialDiscount != *state.OfficialDiscount || len(listed.Plans) != 1 || listed.Plans[0].PriceUSD != "2.500000000000" {
+		t.Fatalf("discounted promotions=%+v catalog=%+v", state, listed)
+	}
+
+	purchase := map[string]any{"operation_id": uuid.NewString(), "plan_id": plan.ID, "plan_version": plan.Version, "period_count": 2}
+	if changed := send(http.MethodPost, "/admin/billing/me/purchases", purchase, memberToken, http.StatusConflict); !strings.Contains(changed.Body.String(), "official_discount_changed") {
+		t.Fatalf("list price quote under a discount: %s", changed.Body)
+	}
+	purchase["discount_ratio"] = 0.8
+	send(http.MethodPost, "/admin/billing/me/purchases", purchase, memberToken, http.StatusBadRequest)
+	purchase["discount_ratio"] = "0.8"
+	bought := send(http.MethodPost, "/admin/billing/me/purchases", purchase, memberToken, http.StatusOK)
+	var result store.BillingPlanTransaction
+	if err := json.Unmarshal(bought.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	want := store.PlanDiscountApplied{Ratio: "0.8", Revision: 2, UnitPriceUSD: "2.000000000000", ListTotalUSD: "5.000000000000"}
+	var ledgerSnapshot struct {
+		TotalUSD string                     `json:"total_usd"`
+		Discount *store.PlanDiscountApplied `json:"discount"`
+	}
+	if err := json.Unmarshal(result.Ledger.TransactionSnapshot, &ledgerSnapshot); err != nil || result.TotalUSD != "4.000000000000" ||
+		result.BalanceUSD != "96.000000000000" || result.Discount == nil || *result.Discount != want || result.Ledger.AmountUSD != "4.000000000000" ||
+		ledgerSnapshot.TotalUSD != result.TotalUSD || ledgerSnapshot.Discount == nil || *ledgerSnapshot.Discount != want {
+		t.Fatalf("discounted purchase: %s %v", bought.Body, err)
+	}
+	if replay := send(http.MethodPost, "/admin/billing/me/purchases", purchase, memberToken, http.StatusOK); replay.Body.String() != bought.Body.String() {
+		t.Fatalf("purchase replay changed: %s != %s", replay.Body, bought.Body)
+	}
+	renewal := map[string]any{
+		"operation_id": uuid.NewString(), "plan_version": plan.Version, "discount_ratio": "0.800000",
+		"subscription_config_version": result.Subscription.ConfigVersion, "period_count": 1,
+	}
+	renewed := send(http.MethodPost, "/admin/billing/me/subscriptions/"+result.Subscription.ID+"/renewals", renewal, memberToken, http.StatusOK)
+	var renewedResult store.BillingPlanTransaction
+	if err := json.Unmarshal(renewed.Body.Bytes(), &renewedResult); err != nil || renewedResult.TotalUSD != "2.000000000000" || renewedResult.BalanceUSD != "94.000000000000" ||
+		renewedResult.Discount == nil || renewedResult.Discount.ListTotalUSD != "2.500000000000" {
+		t.Fatalf("discounted renewal: %s %v", renewed.Body, err)
+	}
+
+	send(http.MethodPut, "/admin/billing/official-discount", map[string]any{
+		"enabled": false, "ratio": "0.8", "revision": 2, "operation_id": uuid.NewString(),
+	}, ownerToken, http.StatusOK)
+	if state := readState(memberToken).Promotions; state.OfficialDiscount == nil || state.OfficialDiscount.Active() || state.OfficialDiscount.Revision != 3 {
+		t.Fatalf("disabled promotions: %+v", state)
+	}
+	listPrice := send(http.MethodPost, "/admin/billing/me/purchases", map[string]any{
+		"operation_id": uuid.NewString(), "plan_id": plan.ID, "plan_version": plan.Version, "period_count": 2,
+	}, memberToken, http.StatusOK)
+	if !strings.Contains(listPrice.Body.String(), `"total_usd":"5.000000000000"`) || strings.Contains(listPrice.Body.String(), `"discount"`) {
+		t.Fatalf("list price purchase: %s", listPrice.Body)
+	}
+}

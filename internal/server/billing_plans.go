@@ -52,7 +52,13 @@ func (s *Server) billingPlans(w http.ResponseWriter, r *http.Request) {
 	if plans == nil {
 		plans = []store.BillingPlan{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"plans": plans})
+	response := map[string]any{"plans": plans}
+	// The discount is optional: without it the dashboard shows list prices,
+	// and the store refuses a purchase confirmed at the wrong ratio.
+	if discount := s.officialDiscountView(r.Context()); discount != nil {
+		response["official_discount"] = discount
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func parseBillingPlanQuery(r *http.Request) (bool, error) {
@@ -216,15 +222,19 @@ type billingPlanTransactionInput struct {
 	// AcknowledgeThirdParty is optional: a seller plan that a member's API
 	// supplier may serve needs it.
 	AcknowledgeThirdParty bool
+	// DiscountRatio is optional: the official discount ratio the buyer saw,
+	// in canonical form. Empty means none was sent, which the store reads as
+	// "1".
+	DiscountRatio string
 }
 
 func (s *Server) decodeBillingPlanTransaction(w http.ResponseWriter, r *http.Request, purchasing bool) (billingPlanTransactionInput, bool) {
 	input := billingPlanTransactionInput{Quantity: 1}
-	var amountUSD *string
+	var amountUSD, discountRatio *string
 	fields := map[string]any{
 		"operation_id": &input.OperationID, "plan_version": &input.PlanVersion,
 		"period_count": &input.PeriodCount, "acknowledge_third_party": &input.AcknowledgeThirdParty,
-		"amount_usd": &amountUSD,
+		"amount_usd": &amountUSD, "discount_ratio": &discountRatio,
 	}
 	if purchasing {
 		fields["plan_id"] = &input.PlanID
@@ -252,6 +262,14 @@ func (s *Server) decodeBillingPlanTransaction(w http.ResponseWriter, r *http.Req
 			return input, false
 		}
 	}
+	if discountRatio != nil {
+		ratio, err := billing.ParseDiscountRatio(*discountRatio)
+		if err != nil {
+			s.billingInputError(w, r)
+			return input, false
+		}
+		input.DiscountRatio = ratio
+	}
 	return input, true
 }
 
@@ -275,7 +293,7 @@ func (s *Server) purchaseBillingPlan(w http.ResponseWriter, r *http.Request) {
 		UserID:             userFrom(r.Context()).ID, PlanID: input.PlanID, PlanVersion: *input.PlanVersion,
 		PeriodCount: *input.PeriodCount, AcknowledgeThirdParty: input.AcknowledgeThirdParty,
 		Quantity: input.Quantity, AmountUSD: input.AmountUSD,
-		LocalSupplierBases: s.localSupplierSaleBases(),
+		LocalSupplierBases: s.localSupplierSaleBases(), DiscountRatio: input.DiscountRatio,
 	})
 	if err != nil {
 		s.marketplacePlanError(w, r, "purchase billing plan", err)
@@ -300,7 +318,7 @@ func (s *Server) renewBillingSubscription(w http.ResponseWriter, r *http.Request
 		SubscriptionConfigVersion: *input.SubscriptionConfigVersion, PeriodCount: *input.PeriodCount,
 		AmountUSD:             input.AmountUSD,
 		AcknowledgeThirdParty: input.AcknowledgeThirdParty,
-		LocalSupplierBases:    s.localSupplierSaleBases(),
+		LocalSupplierBases:    s.localSupplierSaleBases(), DiscountRatio: input.DiscountRatio,
 	})
 	if err != nil {
 		s.marketplacePlanError(w, r, "renew billing subscription", err)

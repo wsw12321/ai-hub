@@ -539,6 +539,7 @@ func (s *Server) adminState(w http.ResponseWriter, r *http.Request) {
 	response.LoginMethods.OIDC = s.config.OIDCEnabled && link.ID != ""
 	response.BrowserClientEnabled = s.config.BrowserClientURL != nil
 	response.Marketplace = s.marketplaceState(r.Context())
+	response.Promotions = s.promotionsState(r.Context())
 	if response.Marketplace.Enabled && user.Role == store.UserRoleOwner && s.marketPlanStorage() != nil {
 		// The review badge is a convenience: a failed count shows none.
 		if pending, err := s.marketPlanStorage().PendingSellerPlans(r.Context()); err == nil {
@@ -552,6 +553,7 @@ type adminStateResponse struct {
 	ExternalIdentity            adminExternalIdentity `json:"external_identity"`
 	BrowserClientEnabled        bool                  `json:"browser_client_enabled"`
 	Marketplace                 adminMarketplaceState `json:"marketplace"`
+	Promotions                  adminPromotionsState  `json:"promotions"`
 	User                        adminUser             `json:"user"`
 	Devices                     []adminDevice         `json:"devices"`
 	Projects                    []adminProject        `json:"projects"`
