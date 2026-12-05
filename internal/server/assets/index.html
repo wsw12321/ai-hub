@@ -1508,13 +1508,22 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
 
           <section class="view hidden" data-section="my-plans" aria-labelledby="my-plans-title">
             <div class="section-head"><div><h2 id="my-plans-title">我的套餐</h2><p class="page-slogan" data-page-role="seller">你出水源，我来汇流</p><p>用你自己的供应商发布套餐。提交审核、Owner 通过并上架后，其他成员可以在套餐商城购买；成交款按抽成比例扣除后记入你的现金余额。</p></div><div class="actions"><button id="my-plans-refresh" type="button" class="secondary">刷新</button><button id="my-plan-create" type="button">发布套餐</button></div></div>
-            <p class="callout">修改价格、额度、周期、模型、名称或说明后要重新审核，审核期间暂停销售；修改供应商范围、上架或下架不需要审核。额度用完后超出的部分由你承担，不会扣买家的现金。你看不到买家身份。</p>
+            <p class="callout">修改价格、额度、周期、模型、名称或说明后要重新审核，审核期间暂停销售；修改供应商范围、上架或下架不需要审核。额度用完后超出的部分由你承担，不会扣买家的现金。<span id="my-plans-buyer-visibility">你看不到买家身份，只看到买家编号。</span></p>
             <p id="my-plans-message" class="form-message hidden" role="status" aria-live="polite"></p>
             <p id="my-plans-summary" class="muted" aria-live="polite">正在加载…</p>
             <div id="my-plans-list" class="billing-plan-list" aria-live="polite"></div>
             <article id="my-plan-usage" class="panel hidden" aria-labelledby="my-plan-usage-title">
               <div class="panel-heading"><div><h3 id="my-plan-usage-title">套餐用量</h3><p id="my-plan-usage-summary" class="muted"></p></div><button id="my-plan-usage-close" type="button" class="secondary">收起</button></div>
               <div class="table-wrap"><table><thead><tr><th>账号</th><th>协议</th><th>请求</th><th>输入 Token</th><th>输出 Token</th><th>扣除额度</th></tr></thead><tbody id="my-plan-usage-body"></tbody></table></div>
+            </article>
+            <article class="panel" aria-labelledby="my-sold-title">
+              <div class="panel-heading"><div><h3 id="my-sold-title">已售订阅</h3><p id="my-sold-summary" class="muted">正在加载…</p></div></div>
+              <div id="my-sold-list" class="subscription-list sold-subscription-list" aria-live="polite"></div>
+              <details id="my-sold-archive" class="sold-subscription-archive hidden">
+                <summary id="my-sold-archive-summary">归档</summary>
+                <p class="muted">额度用完、已到期或已停用的订阅。</p>
+                <div id="my-sold-archive-list" class="subscription-list sold-subscription-list"></div>
+              </details>
             </article>
             <article class="panel" aria-labelledby="my-sales-title">
               <div class="panel-heading"><div><h3 id="my-sales-title">销售收入</h3><p id="my-sales-summary" class="muted"></p></div></div>
@@ -1535,6 +1544,7 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
                 <label>每人出口服务器上限<input name="max_egress_servers_per_user" type="number" min="0" max="32" step="1" required></label>
               </div>
               <label class="check-label"><input name="allow_member_suppliers" type="checkbox"><span>允许成员添加 API Key 供应商（需同时开启网关的供应商功能）</span></label>
+              <label class="check-label"><input name="sellers_see_buyer_names" type="checkbox"><span>允许卖家看到买家名称：卖家在销售记录和已售订阅中看到买家的显示名称，买家购买前会看到提示；关闭时只显示买家编号</span></label>
               <p class="form-message hidden" role="alert"></p>
               <div class="actions"><button type="submit">保存设置</button></div>
             </form>

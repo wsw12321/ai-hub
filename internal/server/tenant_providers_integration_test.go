@@ -136,7 +136,7 @@ func TestTenantProvidersHTTPPostgresIntegration(t *testing.T) {
 	// Turning it on needs account egress.
 	settings := invitationResponse(t, f.send(t, "GET", "/admin/market/settings", nil, f.cookie, 200))
 	enable := map[string]any{"enabled": true, "commission_rate": "0", "max_accounts_per_user": 2, "max_plans_per_user": 1,
-		"allow_member_suppliers": false, "max_egress_servers_per_user": 1, "revision": settings["revision"]}
+		"allow_member_suppliers": false, "sellers_see_buyer_names": false, "max_egress_servers_per_user": 1, "revision": settings["revision"]}
 	f.send(t, "PUT", "/admin/market/settings", enable, f.cookie, 409)
 	f.s.config.EgressControlKey = strings.Repeat("k", 32)
 	invitationResponse(t, f.send(t, "PUT", "/admin/market/settings", enable, f.cookie, 200))

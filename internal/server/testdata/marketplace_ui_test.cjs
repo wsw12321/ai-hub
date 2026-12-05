@@ -109,6 +109,7 @@ test("members load the marketplace and see seller plans with their warnings", as
   assert.match(text, /卖家：Alice/);
   assert.match(text, /含第三方 API 供应商/);
   assert.match(text, /这是你发布的套餐/);
+  assert.match(text, /只显示买家编号，看不到你的名称/);
   const buyButtons = host.querySelectorAll("button").filter((button) => button.dataset.billingBuy);
   assert.deepEqual(buyButtons.map((button) => button.dataset.billingBuy), ["p1", "s1"]);
   // With the marketplace off the platform list stays the catalog.
@@ -147,12 +148,23 @@ const myPlans = {
 const mySalesResponse = {sales: [{id: 1, kind: "purchase", plan_name: "在售", buyer_number: 1, period_count: 1, gross_usd: "2",
   commission_rate: "0.2", commission_usd: "0.4", net_usd: "1.6", created_at: "2026-11-24T10:00:00Z"}],
   summary: {count: 1, buyers: 1, gross_usd: "2", commission_usd: "0.4", net_usd: "1.6"}, total: 1};
+const soldUsage = {models: [{key: "gpt-test", label: "gpt-test", requests: 3, input_tokens: 10, output_tokens: 20, charged_usd: "5"}],
+  accounts: [{key: "a000000000000001", label: "主号", provider: "codex", requests: 3, input_tokens: 10, output_tokens: 20, charged_usd: "5"}]};
+const mySoldResponse = {buyer_names_visible: false, truncated: false, subscriptions: [
+  {id: "sub-live", plan_id: "m2", plan_name: "在售", name: "在售", buyer_number: 1, status: "active", archived: false, enabled: true,
+    period_days: 1, model_ids: ["gpt-test"], period_count: 3, current_period_number: 1, allowance_usd: "10", remaining_usd: "5",
+    period_ends_at: "2026-11-25T10:00:00Z", expires_at: "2026-11-27T10:00:00Z", created_at: "2026-11-24T10:00:00Z",
+    consumed_usd: "5", requests: 3, ...soldUsage},
+  {id: "sub-done", plan_id: "m2", plan_name: "在售", name: "在售", buyer_number: 2, status: "exhausted", archived: true, enabled: true,
+    period_days: 1, model_ids: ["gpt-test"], period_count: 1, current_period_number: 1, allowance_usd: "10", remaining_usd: "0",
+    expires_at: "2026-11-25T10:00:00Z", created_at: "2026-11-24T09:00:00Z", consumed_usd: "10", requests: 6, models: [], accounts: []},
+]};
 
 test("members manage their plans and read anonymous sales", async () => {
   const ui = dashboard("member", {enabled: true, max_plans_per_user: 3});
-  ui.responses.push(myPlans, mySalesResponse);
+  ui.responses.push(myPlans, mySalesResponse, mySoldResponse);
   await ui.run("loadMySellerPlans()");
-  assert.deepEqual(ui.calls.map((call) => call.path), ["/admin/me/plans", "/admin/me/sales?limit=50"]);
+  assert.deepEqual(ui.calls.map((call) => call.path), ["/admin/me/plans", "/admin/me/sales?limit=50", "/admin/me/sold-subscriptions"]);
   assert.match(ui.node("my-plans-summary").textContent, /已发布 3 \/ 3 个套餐 · 在售 1 个/);
   assert.equal(ui.node("my-plan-create").disabled, true);
   const cards = ui.node("my-plans-list").children;
@@ -170,9 +182,52 @@ test("members manage their plans and read anonymous sales", async () => {
   assert.equal(owner.calls.length, 0);
 });
 
+test("sellers see sold subscriptions like the buyer, with used-up ones archived", async () => {
+  const ui = dashboard("member", {enabled: true, max_plans_per_user: 3});
+  ui.responses.push(myPlans, mySalesResponse, mySoldResponse);
+  await ui.run("loadMySellerPlans()");
+  const live = ui.node("my-sold-list").children;
+  assert.equal(live.length, 1);
+  assert.equal(live[0].dataset.subscriptionId, "sub-live");
+  const text = live[0].textContent;
+  assert.match(text, /买家 #1/);
+  assert.match(text, /使用中/);
+  assert.match(text, /本周期剩余额度/);
+  assert.match(text, /US\$5\.00/);
+  assert.match(text, /第 1 \/ 3 期/);
+  assert.match(text, /累计消耗 US\$5\.00 · 3 次请求/);
+  assert.match(text, /gpt-test/);
+  assert.match(text, /主号/);
+  assert.equal(ui.node("my-sold-archive").classList.contains("hidden"), false);
+  assert.match(ui.node("my-sold-archive-summary").textContent, /归档（1）/);
+  const archived = ui.node("my-sold-archive-list").children;
+  assert.equal(archived.length, 1);
+  assert.match(archived[0].textContent, /买家 #2/);
+  assert.match(archived[0].textContent, /已用完/);
+  assert.match(ui.node("my-sold-summary").textContent, /使用中 1 个 · 已归档 1 个/);
+  assert.match(ui.node("my-plans-buyer-visibility").textContent, /只看到买家编号/);
+  assert.doesNotMatch(ui.node("my-sales-body").textContent, /Bob/);
+
+  // With the Owner's permission the server sends names and the page shows them.
+  const named = dashboard("member", {enabled: true, max_plans_per_user: 3, sellers_see_buyer_names: true});
+  named.responses.push(myPlans, {...mySalesResponse, buyer_names_visible: true, sales: [{...mySalesResponse.sales[0], buyer_name: "Bob"}]},
+    {...mySoldResponse, buyer_names_visible: true, subscriptions: mySoldResponse.subscriptions.map((item) => ({...item, buyer_name: "Bob"}))});
+  await named.run("loadMySellerPlans()");
+  assert.match(named.node("my-sales-body").textContent, /Bob（买家 #1）/);
+  assert.match(named.node("my-sold-list").textContent, /Bob（买家 #1）/);
+  assert.match(named.node("my-plans-buyer-visibility").textContent, /Owner 已允许/);
+
+  // No sales yet: the archive stays hidden.
+  const empty = dashboard("member", {enabled: true, max_plans_per_user: 3});
+  empty.responses.push(myPlans, mySalesResponse, {buyer_names_visible: false, truncated: false, subscriptions: []});
+  await empty.run("loadMySellerPlans()");
+  assert.equal(empty.node("my-sold-archive").classList.contains("hidden"), true);
+  assert.match(empty.node("my-sold-summary").textContent, /还没有人购买/);
+});
+
 test("the seller editor validates and keeps an unconfirmed operation for retry", async () => {
   const ui = dashboard("member", {enabled: true, max_plans_per_user: 3});
-  ui.responses.push(myPlans, mySalesResponse);
+  ui.responses.push(myPlans, mySalesResponse, mySoldResponse);
   await ui.run("loadMySellerPlans()");
   const values = {name: "新套餐", description: "说明", price_usd: "3", tier: "day", period_days: "1", allowance_usd: "20", min_period_count: "1", purchase_limit: "10", active: "true"};
   ui.form("seller-plan-form", values);
@@ -191,9 +246,9 @@ test("the seller editor validates and keeps an unconfirmed operation for retry",
   const first = ui.calls.at(-1);
   assert.equal(first.path, "/admin/me/plans");
   assert.equal(first.method, "POST");
-  ui.responses.push({id: "m4"}, myPlans, mySalesResponse);
+  ui.responses.push({id: "m4"}, myPlans, mySalesResponse, mySoldResponse);
   await ui.run("submitSellerPlan()");
-  const retry = ui.calls.at(-3);
+  const retry = ui.calls.at(-4);
   assert.deepEqual(retry.body, first.body);
   assert.equal(ui.run("sellerPlanOperation"), null);
   assert.match(ui.node("my-plans-message").textContent, /草稿/);
@@ -225,7 +280,7 @@ test("a seller sees each plan's purchased count and limit", async () => {
   const ui = dashboard("member", {enabled: true, max_plans_per_user: 3});
   const plans = structuredClone(myPlans);
   Object.assign(plans.plans[0], {purchase_limit: 4, purchased_count: 4, purchases_remaining: 0});
-  ui.responses.push(plans, mySalesResponse);
+  ui.responses.push(plans, mySalesResponse, mySoldResponse);
   await ui.run("loadMySellerPlans()");
   const text = ui.node("my-plans-list").textContent;
   assert.match(text, /已购 4 \/ 限购 4 份/);
@@ -267,10 +322,11 @@ test("market settings are validated before saving", () => {
   const ui = dashboard("owner", {enabled: false});
   const form = ui.node("market-settings-form");
   form.elements = {enabled: {checked: true}, commission_rate: {value: "0.15"}, max_accounts_per_user: {value: "5"},
-    max_plans_per_user: {value: "3"}, max_egress_servers_per_user: {value: "2"}, allow_member_suppliers: {checked: true}};
+    max_plans_per_user: {value: "3"}, max_egress_servers_per_user: {value: "2"}, allow_member_suppliers: {checked: true},
+    sellers_see_buyer_names: {checked: true}};
   assert.deepEqual(JSON.parse(ui.run('JSON.stringify(marketSettingsPayload(byId("market-settings-form"), 4))')),
     {enabled: true, commission_rate: "0.15", max_accounts_per_user: 5, max_plans_per_user: 3, max_egress_servers_per_user: 2,
-      allow_member_suppliers: true, revision: 4});
+      allow_member_suppliers: true, sellers_see_buyer_names: true, revision: 4});
   form.elements.commission_rate.value = "1.5";
   assert.throws(() => ui.run('marketSettingsPayload(byId("market-settings-form"), 4)'), /抽成比例/);
   form.elements.commission_rate.value = "0.1";

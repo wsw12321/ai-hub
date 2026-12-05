@@ -14,7 +14,8 @@ import (
 
 // Aggregation gateway stage 4: seller plans, the Owner's review, the plan
 // marketplace and sales. Every route here answers 404 while the marketplace
-// is off. Sellers never see who bought their plans.
+// is off. Sellers see who bought their plans only while the Owner allows it
+// (marketplace_settings.sellers_see_buyer_names); otherwise a buyer number.
 
 type marketPlanRepository interface {
 	MarketPlans(context.Context, string) ([]store.MarketPlan, error)
@@ -27,6 +28,7 @@ type marketPlanRepository interface {
 	DeleteBillingPlan(context.Context, store.DeleteBillingPlanParams) (store.BillingPlan, error)
 	SellerSales(context.Context, string, int, int) (store.MarketplaceSales, error)
 	SellerPlanUsage(context.Context, string, string) (store.SellerPlanUsage, error)
+	SellerSubscriptions(context.Context, string) (store.SellerSubscriptions, error)
 	PendingSellerPlans(context.Context) ([]store.SellerPlan, error)
 	AllSellerPlans(context.Context) ([]store.SellerPlan, error)
 	ReviewSellerPlan(context.Context, store.ReviewSellerPlanParams) (store.SellerPlan, error)
@@ -60,6 +62,7 @@ func (s *Server) marketplacePlanRoutes() {
 	s.mux.Handle("PUT /admin/me/plans/{plan_id}/listing", write(s.sellerOnly(s.setMySellerPlanListing)))
 	s.mux.Handle("GET /admin/me/plans/{plan_id}/usage", read(s.sellerOnly(s.mySellerPlanUsage)))
 	s.mux.Handle("GET /admin/me/sales", read(s.sellerOnly(s.mySales)))
+	s.mux.Handle("GET /admin/me/sold-subscriptions", read(s.sellerOnly(s.mySoldSubscriptions)))
 	s.mux.Handle("GET /admin/market/reviews", s.requireSession(s.ownerOnly(market(s.marketReviews))))
 	s.mux.Handle("POST /admin/market/reviews/{plan_id}", s.browserOrigin(s.requireRecentVerification(s.ownerOnly(market(s.reviewSellerPlan)))))
 	s.mux.Handle("PUT /admin/market/plans/{plan_id}/suspend", s.browserOrigin(s.requireRecentVerification(s.ownerOnly(market(s.suspendSellerPlan)))))
@@ -358,6 +361,22 @@ func (s *Server) mySales(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, sales)
+}
+
+// mySoldSubscriptions lists the subscriptions bought from the seller's plans:
+// what each buyer has left, what it consumed, and on which models and
+// accounts. Buyers are named only while the Owner allows it.
+func (s *Server) mySoldSubscriptions(w http.ResponseWriter, r *http.Request) {
+	if r.URL.RawQuery != "" {
+		s.billingInputError(w, r)
+		return
+	}
+	subscriptions, err := s.marketPlanStorage().SellerSubscriptions(r.Context(), userFrom(r.Context()).ID)
+	if err != nil {
+		internalError(s, w, r, "list seller subscriptions", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, subscriptions)
 }
 
 func (s *Server) marketReviews(w http.ResponseWriter, r *http.Request) {

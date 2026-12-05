@@ -15,7 +15,7 @@ func TestMarketplaceSettingsHTTPPostgresIntegration(t *testing.T) {
 	_, _, memberCookie := profileHTTPMember(t, f, "marketplace-member")
 	valid := func(revision float64) map[string]any {
 		return map[string]any{"enabled": true, "commission_rate": "0.1", "max_accounts_per_user": 5,
-			"max_plans_per_user": 3, "allow_member_suppliers": false, "max_egress_servers_per_user": 4, "revision": revision}
+			"max_plans_per_user": 3, "allow_member_suppliers": false, "sellers_see_buyer_names": false, "max_egress_servers_per_user": 4, "revision": revision}
 	}
 	f.send(t, "GET", "/admin/market/settings", nil, memberCookie, 403)
 	f.send(t, "PUT", "/admin/market/settings", valid(1), memberCookie, 403)
@@ -46,18 +46,35 @@ func TestMarketplaceSettingsHTTPPostgresIntegration(t *testing.T) {
 	f.s.config.EgressControlKey = strings.Repeat("k", 32)
 	for _, bad := range []map[string]any{
 		{"enabled": true, "revision": revision},
-		{"enabled": "yes", "commission_rate": "0.1", "max_accounts_per_user": 5, "max_plans_per_user": 3, "allow_member_suppliers": false, "revision": revision},
-		{"enabled": true, "commission_rate": "1.5", "max_accounts_per_user": 5, "max_plans_per_user": 3, "allow_member_suppliers": false, "revision": revision},
-		{"enabled": true, "commission_rate": "0.1", "max_accounts_per_user": 257, "max_plans_per_user": 3, "allow_member_suppliers": false, "revision": revision},
-		{"enabled": true, "commission_rate": "0.1", "max_accounts_per_user": 5, "max_plans_per_user": 3, "allow_member_suppliers": false, "max_egress_servers_per_user": 4, "revision": revision, "extra": 1},
-		{"enabled": true, "commission_rate": "0.1", "max_accounts_per_user": 5, "max_plans_per_user": 3, "allow_member_suppliers": false, "max_egress_servers_per_user": 33, "revision": revision},
-		{"enabled": true, "commission_rate": "0.1", "max_accounts_per_user": 5, "max_plans_per_user": 3, "allow_member_suppliers": false, "revision": revision},
+		{"enabled": "yes", "commission_rate": "0.1", "max_accounts_per_user": 5, "max_plans_per_user": 3, "allow_member_suppliers": false, "sellers_see_buyer_names": false, "revision": revision},
+		{"enabled": true, "commission_rate": "1.5", "max_accounts_per_user": 5, "max_plans_per_user": 3, "allow_member_suppliers": false, "sellers_see_buyer_names": false, "revision": revision},
+		{"enabled": true, "commission_rate": "0.1", "max_accounts_per_user": 257, "max_plans_per_user": 3, "allow_member_suppliers": false, "sellers_see_buyer_names": false, "revision": revision},
+		{"enabled": true, "commission_rate": "0.1", "max_accounts_per_user": 5, "max_plans_per_user": 3, "allow_member_suppliers": false, "sellers_see_buyer_names": false, "max_egress_servers_per_user": 4, "revision": revision, "extra": 1},
+		{"enabled": true, "commission_rate": "0.1", "max_accounts_per_user": 5, "max_plans_per_user": 3, "allow_member_suppliers": false, "sellers_see_buyer_names": false, "max_egress_servers_per_user": 33, "revision": revision},
+		{"enabled": true, "commission_rate": "0.1", "max_accounts_per_user": 5, "max_plans_per_user": 3, "allow_member_suppliers": false, "sellers_see_buyer_names": false, "revision": revision},
 	} {
 		f.send(t, "PUT", "/admin/market/settings", bad, f.cookie, 400)
 	}
 	updated := invitationResponse(t, f.send(t, "PUT", "/admin/market/settings", valid(revision), f.cookie, 200))
 	if updated["enabled"] != true || updated["commission_rate"] != "0.1" || updated["max_accounts_per_user"] != float64(5) ||
-		updated["max_plans_per_user"] != float64(3) || updated["max_egress_servers_per_user"] != float64(4) || updated["revision"] != revision+1 {
+		updated["max_plans_per_user"] != float64(3) || updated["max_egress_servers_per_user"] != float64(4) || updated["revision"] != revision+1 ||
+		updated["sellers_see_buyer_names"] != false {
 		t.Fatalf("updated settings %v", updated)
+	}
+	// The buyer-name switch is required and must be a boolean.
+	named := valid(revision + 1)
+	delete(named, "sellers_see_buyer_names")
+	f.send(t, "PUT", "/admin/market/settings", named, f.cookie, 400)
+	named["sellers_see_buyer_names"] = "yes"
+	f.send(t, "PUT", "/admin/market/settings", named, f.cookie, 400)
+	named["sellers_see_buyer_names"] = true
+	updated = invitationResponse(t, f.send(t, "PUT", "/admin/market/settings", named, f.cookie, 200))
+	if updated["sellers_see_buyer_names"] != true {
+		t.Fatalf("buyer names not enabled: %v", updated)
+	}
+	named = valid(revision + 2)
+	named["sellers_see_buyer_names"] = false
+	if updated = invitationResponse(t, f.send(t, "PUT", "/admin/market/settings", named, f.cookie, 200)); updated["sellers_see_buyer_names"] != false {
+		t.Fatalf("buyer names not disabled: %v", updated)
 	}
 }

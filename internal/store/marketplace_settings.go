@@ -21,9 +21,11 @@ type MarketplaceSettings struct {
 	MaxPlansPerUser      int    `json:"max_plans_per_user"`
 	AllowMemberSuppliers bool   `json:"allow_member_suppliers"`
 	// MaxEgressServersPerUser caps the egress nodes one tenant may run.
-	MaxEgressServersPerUser int       `json:"max_egress_servers_per_user"`
-	Revision                int64     `json:"revision"`
-	UpdatedAt               time.Time `json:"updated_at"`
+	MaxEgressServersPerUser int `json:"max_egress_servers_per_user"`
+	// SellersSeeBuyerNames lets sellers see who bought their own plans.
+	SellersSeeBuyerNames bool      `json:"sellers_see_buyer_names"`
+	Revision             int64     `json:"revision"`
+	UpdatedAt            time.Time `json:"updated_at"`
 }
 
 const (
@@ -40,6 +42,8 @@ type SetMarketplaceSettingsParams struct {
 	AllowMemberSuppliers bool
 	// MaxEgressServersPerUser is 0–32.
 	MaxEgressServersPerUser int
+	// SellersSeeBuyerNames lets sellers see who bought their own plans.
+	SellersSeeBuyerNames bool
 	// ExpectedRevision must match the stored revision so a stale page cannot
 	// silently undo a newer change.
 	ExpectedRevision int64
@@ -65,13 +69,13 @@ func NormalizeCommissionRate(value string) (string, error) {
 }
 
 const marketplaceSettingsColumns = `enabled, trim_scale(commission_rate)::text, max_accounts_per_user,
-	max_plans_per_user, allow_member_suppliers, max_egress_servers_per_user, revision, updated_at`
+	max_plans_per_user, allow_member_suppliers, max_egress_servers_per_user, sellers_see_buyer_names, revision, updated_at`
 
 func scanMarketplaceSettings(row rowScanner) (MarketplaceSettings, error) {
 	var settings MarketplaceSettings
 	err := row.Scan(&settings.Enabled, &settings.CommissionRate, &settings.MaxAccountsPerUser,
 		&settings.MaxPlansPerUser, &settings.AllowMemberSuppliers, &settings.MaxEgressServersPerUser,
-		&settings.Revision, &settings.UpdatedAt)
+		&settings.SellersSeeBuyerNames, &settings.Revision, &settings.UpdatedAt)
 	return settings, err
 }
 
@@ -111,11 +115,11 @@ func (s *Store) SetMarketplaceSettings(ctx context.Context, params SetMarketplac
 		}
 		settings, err = scanMarketplaceSettings(tx.QueryRowContext(ctx, `UPDATE marketplace_settings
 			SET enabled=$1, commission_rate=$2::numeric, max_accounts_per_user=$3, max_plans_per_user=$4,
-				allow_member_suppliers=$5, max_egress_servers_per_user=$8, revision=revision+1,
+				allow_member_suppliers=$5, max_egress_servers_per_user=$8, sellers_see_buyer_names=$9, revision=revision+1,
 				updated_by_user_id=$6::uuid, updated_at=$7
 			WHERE singleton RETURNING `+marketplaceSettingsColumns,
 			params.Enabled, rate, params.MaxAccountsPerUser, params.MaxPlansPerUser,
-			params.AllowMemberSuppliers, params.ActorUserID, params.At, params.MaxEgressServersPerUser))
+			params.AllowMemberSuppliers, params.ActorUserID, params.At, params.MaxEgressServersPerUser, params.SellersSeeBuyerNames))
 		if err != nil {
 			return mapDBError("update marketplace settings", err)
 		}
@@ -128,6 +132,8 @@ func (s *Store) SetMarketplaceSettings(ctx context.Context, params SetMarketplac
 			"max_plans_per_user":       settings.MaxPlansPerUser,
 			"allow_member_suppliers":   settings.AllowMemberSuppliers,
 			"max_egress_servers":       settings.MaxEgressServersPerUser,
+			"previous_buyer_names":     previous.SellersSeeBuyerNames,
+			"sellers_see_buyer_names":  settings.SellersSeeBuyerNames,
 			"revision":                 settings.Revision,
 		})
 		if err != nil {

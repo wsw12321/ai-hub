@@ -67,7 +67,7 @@ func TestPlanScopesAndLayersHTTPPostgresIntegration(t *testing.T) {
 	f.s.config.EgressControlKey = strings.Repeat("k", 32)
 	settings := invitationResponse(t, f.send(t, "GET", "/admin/market/settings", nil, f.cookie, 200))
 	invitationResponse(t, f.send(t, "PUT", "/admin/market/settings", map[string]any{"enabled": true, "commission_rate": "0",
-		"max_accounts_per_user": 4, "max_plans_per_user": 1, "allow_member_suppliers": false, "max_egress_servers_per_user": 1,
+		"max_accounts_per_user": 4, "max_plans_per_user": 1, "allow_member_suppliers": false, "sellers_see_buyer_names": false, "max_egress_servers_per_user": 1,
 		"revision": settings["revision"]}, f.cookie, 200))
 
 	const own, bobs, x, y = "a000000000000001", "b000000000000002", "c000000000000003", "d000000000000004"

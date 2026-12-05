@@ -4917,3 +4917,15 @@ details.collapsible[open] > summary::before,
 @media (max-width: 850px) {
   .promotion-banner .promotion-banner-close { width: 2.75rem; min-height: 2.75rem; margin: -.45rem -.2rem -.45rem 0; }
 }
+
+/* Seller: sold subscriptions, as the buyer sees them, plus their usage. */
+.sold-subscription-list { margin-top: .75rem; }
+/* Keep a wide usage table scrolling inside the card instead of widening it. */
+.sold-subscription { grid-template-columns: minmax(0, 1fr); }
+.sold-subscription > details { min-width: 0; }
+.sold-subscription .table-wrap { margin-top: .4rem; }
+.sold-subscription table { font-size: .82rem; }
+.sold-subscription-consumed { font-weight: 600; }
+.sold-subscription-archive { margin-top: 1rem; padding-top: .6rem; border-top: 1px solid var(--line); }
+.sold-subscription-archive > summary { cursor: pointer; min-height: 2rem; padding: .3rem 0; font-weight: 600; }
+.sold-subscription-archive .sold-subscription { opacity: .85; }
