@@ -35,6 +35,15 @@ type BillingPlan struct {
 	Version        int64                   `json:"version"`
 	CreatedAt      time.Time               `json:"created_at"`
 	UpdatedAt      time.Time               `json:"updated_at"`
+	// PurchaseLimit caps the subscriptions buyers may buy from the plan until
+	// its merchant resets PurchasedCount (migration 0062). 0 means no limit.
+	PurchaseLimit int `json:"purchase_limit,omitempty"`
+	// PurchasedCount and PurchasesCountedSince are for the plan's merchant;
+	// a buyer's view leaves them out (HidePurchasedCount).
+	PurchasedCount        int64      `json:"purchased_count,omitempty"`
+	PurchasesCountedSince *time.Time `json:"purchases_counted_since,omitempty"`
+	// PurchasesRemaining is set only for a limited plan.
+	PurchasesRemaining *int64 `json:"purchases_remaining,omitempty"`
 }
 
 type CreateBillingPlanParams struct {
@@ -46,6 +55,7 @@ type CreateBillingPlanParams struct {
 	Name, PriceUSD, Tier, AllowanceUSD string
 	MinPeriodCount                     int
 	Active                             bool
+	PurchaseLimit                      *int // nil means no limit
 }
 
 type UpdateBillingPlanParams struct {
@@ -59,6 +69,7 @@ type UpdateBillingPlanParams struct {
 	Name, PriceUSD, Tier, AllowanceUSD string
 	MinPeriodCount                     int
 	Active                             bool
+	PurchaseLimit                      *int // nil keeps the current limit
 }
 
 const MaxBillingPlanQuantity = 99
@@ -121,6 +132,9 @@ func billingPlanAuditMetadata(plan BillingPlan) map[string]any {
 	metadata := map[string]any{"id": plan.ID, "name": plan.Name, "price_usd": plan.PriceUSD,
 		"tier": plan.Tier, "allowance_usd": plan.AllowanceUSD, "min_period_count": plan.MinPeriodCount,
 		"active": plan.Active, "version": plan.Version, "period_days": plan.PeriodDays, "model_ids": plan.ModelIDs}
+	if plan.PurchaseLimit != 0 {
+		metadata["purchase_limit"] = plan.PurchaseLimit
+	}
 	if plan.ChannelID != "" {
 		metadata["channel_id"] = plan.ChannelID
 	}
@@ -208,14 +222,26 @@ func (s *Store) ListBillingPlans(ctx context.Context, includeInactive bool) ([]B
 	}
 	defer rows.Close()
 	plans := make([]BillingPlan, 0)
+	ids := make([]string, 0)
 	for rows.Next() {
 		p, err := scanBillingPlanWithChannel(rows, hasChannels)
 		if err != nil {
 			return nil, mapDBError("scan billing plan", err)
 		}
 		plans = append(plans, p)
+		ids = append(ids, p.ID)
 	}
-	return plans, mapDBError("iterate billing plans", rows.Err())
+	if err := rows.Err(); err != nil {
+		return nil, mapDBError("iterate billing plans", err)
+	}
+	purchases, err := s.planPurchaseStates(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range plans {
+		plans[i].applyPurchaseState(purchases[plans[i].ID])
+	}
+	return plans, nil
 }
 
 func normalizeBillingPlan(p *BillingPlan) error {
@@ -257,14 +283,14 @@ func (s *Store) CreateBillingPlan(ctx context.Context, params CreateBillingPlanP
 	if params.MinPeriodCount == 0 {
 		params.MinPeriodCount = 1
 	}
-	return s.writeBillingPlan(ctx, params.BillingWriteParams, BillingPlan{AmountTiers: params.AmountTiers, PeriodDays: params.PeriodDays, ModelIDs: params.ModelIDs, ChannelID: params.ChannelID, Name: params.Name, PriceUSD: params.PriceUSD, Tier: params.Tier, AllowanceUSD: params.AllowanceUSD, MinPeriodCount: params.MinPeriodCount, Active: params.Active}, true, nil)
+	return s.writeBillingPlan(ctx, params.BillingWriteParams, BillingPlan{AmountTiers: params.AmountTiers, PeriodDays: params.PeriodDays, ModelIDs: params.ModelIDs, ChannelID: params.ChannelID, Name: params.Name, PriceUSD: params.PriceUSD, Tier: params.Tier, AllowanceUSD: params.AllowanceUSD, MinPeriodCount: params.MinPeriodCount, Active: params.Active}, params.PurchaseLimit, true, nil)
 }
 
 func (s *Store) UpdateBillingPlan(ctx context.Context, params UpdateBillingPlanParams) (BillingPlan, error) {
 	if params.PlanID == "" || params.Version < 1 {
 		return BillingPlan{}, fmt.Errorf("%w: plan and version are required", ErrInvalid)
 	}
-	return s.writeBillingPlan(ctx, params.BillingWriteParams, BillingPlan{AmountTiers: params.AmountTiers, PeriodDays: params.PeriodDays, ModelIDs: params.ModelIDs, ChannelID: params.ChannelID, ID: params.PlanID, Version: params.Version, Name: params.Name, PriceUSD: params.PriceUSD, Tier: params.Tier, AllowanceUSD: params.AllowanceUSD, MinPeriodCount: params.MinPeriodCount, Active: params.Active}, false, nil)
+	return s.writeBillingPlan(ctx, params.BillingWriteParams, BillingPlan{AmountTiers: params.AmountTiers, PeriodDays: params.PeriodDays, ModelIDs: params.ModelIDs, ChannelID: params.ChannelID, ID: params.PlanID, Version: params.Version, Name: params.Name, PriceUSD: params.PriceUSD, Tier: params.Tier, AllowanceUSD: params.AllowanceUSD, MinPeriodCount: params.MinPeriodCount, Active: params.Active}, params.PurchaseLimit, false, nil)
 }
 
 // sellerPlanWrite carries the seller side of a plan write (stage 4). A nil
@@ -274,10 +300,16 @@ type sellerPlanWrite struct {
 	Description  string
 }
 
-func (s *Store) writeBillingPlan(ctx context.Context, params BillingWriteParams, plan BillingPlan, create bool, seller *sellerPlanWrite) (BillingPlan, error) {
+// writeBillingPlan creates or edits a plan. A nil purchaseLimit keeps the
+// current limit, or none for a new plan; the limit never changes the plan's
+// version or returns a seller plan to review.
+func (s *Store) writeBillingPlan(ctx context.Context, params BillingWriteParams, plan BillingPlan, purchaseLimit *int, create bool, seller *sellerPlanWrite) (BillingPlan, error) {
 	var result BillingPlan
 	if err := validateBillingWrite(params); err != nil {
 		return result, err
+	}
+	if purchaseLimit != nil && (*purchaseLimit < 0 || *purchaseLimit > MaxPlanPurchaseLimit) {
+		return result, fmt.Errorf("%w: purchase limit must be between 0 and %d", ErrInvalid, MaxPlanPurchaseLimit)
 	}
 	if err := normalizeBillingPlan(&plan); err != nil {
 		return result, err
@@ -312,6 +344,9 @@ func (s *Store) writeBillingPlan(ctx context.Context, params BillingWriteParams,
 	}
 	if plan.ChannelID != "" {
 		fingerprintParts = append(fingerprintParts, "channel", plan.ChannelID)
+	}
+	if purchaseLimit != nil {
+		fingerprintParts = append(fingerprintParts, "purchase_limit", strconv.Itoa(*purchaseLimit))
 	}
 	fingerprint := billingOperationFingerprint(fingerprintParts...)
 	err := s.withTx(ctx, nil, func(tx *sql.Tx) error {
@@ -367,6 +402,11 @@ func (s *Store) writeBillingPlan(ctx context.Context, params BillingWriteParams,
 		if err != nil {
 			return mapDBError("save billing plan", err)
 		}
+		purchases, err := savePlanPurchaseLimitTx(ctx, tx, result.ID, purchaseLimit, params.At)
+		if err != nil {
+			return err
+		}
+		result.applyPurchaseState(purchases)
 		snapshot, err := json.Marshal(billingTransactionSnapshot{Plan: &result})
 		if err != nil {
 			return err
@@ -876,6 +916,15 @@ func (s *Store) transactBillingPlan(ctx context.Context, order PurchaseBillingPl
 				}
 				discount = &PlanDiscountApplied{Ratio: official.Ratio, Revision: official.Revision, UnitPriceUSD: unitPrice, ListTotalUSD: listTotal}
 			}
+		}
+		if !renew {
+			// Count the new subscriptions against the plan's limit. Renewals
+			// never count.
+			purchases, err := countPlanPurchasesTx(ctx, tx, plan.ID, quantity, params.At)
+			if err != nil {
+				return err
+			}
+			plan.applyPurchaseState(purchases)
 		}
 		if renew {
 			var currentConfig int64

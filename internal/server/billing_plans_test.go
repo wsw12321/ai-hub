@@ -78,6 +78,7 @@ func TestBillingPlanWriteRoutesEnforceBrowserSessionRecentVerificationAndOwner(t
 		{http.MethodPost, "/admin/billing/plans", true},
 		{http.MethodPut, "/admin/billing/plans/plan-1", true},
 		{http.MethodDelete, "/admin/billing/plans/plan-1", true},
+		{http.MethodPost, "/admin/billing/plans/plan-1/purchases/reset", true},
 		{http.MethodPost, "/admin/billing/channels", true},
 		{http.MethodPut, "/admin/billing/channels/" + planTestChannelID, true},
 		{http.MethodDelete, "/admin/billing/channels/" + planTestChannelID, true},
@@ -99,7 +100,9 @@ func TestBillingPlanWriteRoutesEnforceBrowserSessionRecentVerificationAndOwner(t
 			{name: "foreign origin", origin: "https://foreign.example", code: "invalid_origin", status: 403},
 			{name: "cross site", origin: "https://gateway.example", site: "cross-site", code: "cross_site_request", status: 403},
 			{name: "no session", origin: "https://gateway.example", code: "session_required", status: 401},
-			{name: "unverified", origin: "https://gateway.example", cookie: true, role: store.UserRoleMember, code: "recent_identity_verification_required", status: 403},
+			{name: "unverified owner", origin: "https://gateway.example", cookie: true, role: store.UserRoleOwner, code: "recent_identity_verification_required", status: 403},
+			// A member's signed-in session is enough; only the Owner verifies again.
+			{name: "unverified member", origin: "https://gateway.example", cookie: true, role: store.UserRoleMember, code: "invalid_billing_operation", status: 400},
 			{name: "expired verification", origin: "https://gateway.example", cookie: true, role: store.UserRoleOwner, verified: true, age: 6 * time.Minute, code: "recent_identity_verification_required", status: 403},
 			{name: "verified member", origin: "https://gateway.example", cookie: true, role: store.UserRoleMember, verified: true, code: "invalid_billing_operation", status: 400},
 			{name: "verified owner", origin: "https://gateway.example", cookie: true, role: store.UserRoleOwner, verified: true, code: "invalid_billing_operation", status: 400},
@@ -118,7 +121,7 @@ func TestBillingPlanWriteRoutesEnforceBrowserSessionRecentVerificationAndOwner(t
 					addBillingSourceTestSession(t, r)
 				}
 				status, code := test.status, test.code
-				if route.ownerOnly && test.name == "verified member" {
+				if route.ownerOnly && strings.HasSuffix(test.name, "member") {
 					status, code = http.StatusForbidden, "owner_required"
 				}
 				if strings.HasPrefix(route.path, "/admin/billing/channels") && test.name == "verified owner" {

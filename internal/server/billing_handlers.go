@@ -344,6 +344,8 @@ func (s *Server) billingStoreError(w http.ResponseWriter, r *http.Request, opera
 		httpx.WriteError(w, r, http.StatusConflict, "invalid_request_error", "official_discount_changed", "官方折扣已变更，请刷新后重新确认价格")
 	case errors.Is(err, store.ErrBillingPlanChanged):
 		httpx.WriteError(w, r, http.StatusConflict, "invalid_request_error", "billing_plan_changed", "套餐或订阅配置已变更，或续费绑定已失效；请刷新后重新确认")
+	case errors.Is(err, store.ErrPlanSoldOut):
+		httpx.WriteError(w, r, http.StatusConflict, "invalid_request_error", "plan_sold_out", "套餐剩余可购数量不足，请减少购买份数，或等待商家重置限购")
 	case errors.Is(err, store.ErrConflict):
 		httpx.WriteError(w, r, http.StatusConflict, "invalid_request_error", "billing_operation_conflict", "operation_id 已用于不同的账务操作")
 	case errors.Is(err, store.ErrInvalid):

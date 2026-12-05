@@ -211,7 +211,7 @@ A 保留两类容器的目标隔离；B 看到的是 A 的隧道地址，不再�
 | --- | --- | --- |
 | 扫描服务器公网 IP 绕过 Cloudflare | A 的网关服务零宿主端口，入站仅管理 SSH；B 另允许来自 A 的 WireGuard UDP，3128 仅在隧道内可达 | `validate-compose.sh`、外部端口扫描 |
 | Tunnel token 泄漏 | Dashboard token 仅存 `0640` secret，以 `--token-file` 挂载给非 root、只读的 connector | 文件/mount/进程参数和日志检查 |
-| API Key 数据库泄漏 | HMAC 用于认证；新 Key 的版本化 AES-256-GCM 密文使用仅挂载给 Gateway 的独立密钥，AAD 绑定用户和 Public ID，查看要求近期二次验证 | 加密篡改/AAD 测试、管理响应和数据库检查 |
+| API Key 数据库泄漏 | HMAC 用于认证；新 Key 的版本化 AES-256-GCM 密文使用仅挂载给 Gateway 的独立密钥，AAD 绑定用户和 Public ID，Owner 查看要求近期二次验证，成员在有效会话下查看 | 加密篡改/AAD 测试、管理响应和数据库检查 |
 | OAuth 被主服务或备份读取 | OAuth 只挂载到非 root sidecar；不挂载 Gateway/备份任务 | Compose mount 审计、灾备演练 |
 | Antigravity 登录状态泄漏 | 完整认证文件经 stdin/stdout 编码存入加密 Keyring，调用前恢复到 UID 10002 的私有 tmpfs HOME；独立口令和 Bearer secret；不持久化设置、会话和缓存 | Compose mount/secret 审计、合成凭据跨容器恢复与刷新、错误口令及明文残留测试 |
 | Refresh token 并发复用 | 登录/升级锁；先停唯一实例；禁止共享卷的双实例 | 容器状态检查、运维演练 |
@@ -226,7 +226,7 @@ A 保留两类容器的目标隔离；B 看到的是 A 的隧道地址，不再�
 | 请求头走私凭证 | Gateway 只接受已知路径/头，替换 Authorization，移除 Cookie、转发头及 hop-by-hop 头 | 代理和 fuzz 测试 |
 | 超大正文/资源耗尽 | Caddy 与 Gateway 双重 64 MiB 上限；RPM、并发、日配额和全局流限制 | 限额与并发测试 |
 | 邀请/恢复 token 泄漏 | URL fragment、单次/短期 token、HMAC 存储；不启用访问日志 | 邀请复用测试、日志扫描 |
-| 会话劫持/CSRF | Secure、HttpOnly、SameSite=Strict；Origin/CSRF 校验；敏感操作 5 分钟内 Passkey 再验证 | 身份安全测试 |
+| 会话劫持/CSRF | Secure、HttpOnly、SameSite=Strict；Origin/CSRF 校验；Owner 的敏感操作 5 分钟内再验证（Passkey、密码或 SSO）；成员的敏感操作只要求有效会话 | 身份安全测试 |
 | 伪造来源 IP 绕过限速 | origin 仅 Tunnel 可达；Caddy 与 Gateway 只信任各自上游的固定 `/32`，并重建 XFF | CF/XFF 伪造测试 |
 | 供应链 tag 漂移 | 基础镜像 manifest digest；CLIProxy tag 与 full commit 双校验、残余补丁与模型目录 SHA-256；固定 CI 工具版本 | CI、lock diff 与镜像构建审阅 |
 | 明文内容进入日志/备份 | Caddy 无访问日志；debug/body 日志关闭；只备份数据库元数据且立即 age 加密 | 敏感字符串 canary 扫描 |
@@ -237,6 +237,13 @@ A 保留两类容器的目标隔离；B 看到的是 A 的隧道地址，不再�
 | 把 API Token 等价成本误当供应商实际账单 | 准入固化规则，ledger 不可变；界面/API 明示 ChatGPT/Antigravity 订阅、内部零价和兜底边界 | 计价、ledger 和文案测试 |
 | 意外产生 Platform 费用 | 无 Platform Key、无自动回退；上游失效时 fail closed | 503/502 契约测试 |
 | CPA 归因决定扣费层而误扣群组额度 | 准入固化每层账号池；结算只在包含该账号的预授权层中选择，账号缺失时回退第一层并告警；CPA 只能按层内账号选号，个人层仍受每用户资格回调约束 | `TestFundingLayersPostgresIntegration`、`TestFundingLayersGatewayPostgresIntegration`、CPA 分层选号测试 |
+
+**近期验证只约束 Owner。** 成员的敏感写操作（API Key、个人资料、SSO 绑定、供应商、
+出口、套餐与购买等）在有效会话下即可完成，不再要求五分钟内的二次验证。这是有意的取舍：
+成员只能动自己的账号、余额和资源，不能触及平台配置或他人数据；被窃取的成员会话仍受
+Secure/HttpOnly/SameSite Cookie、Origin 校验、12 小时空闲与 7 天绝对过期约束，但在会话有效期内
+可以完成上述操作，例如创建或查看自己的 API Key。Owner 的所有写操作仍须五分钟内验证。
+角色只有 `owner` 与 `member`；判定写在 `recentVerificationRequired`，任何其他角色按需要验证处理。
 
 ## 容器权限
 

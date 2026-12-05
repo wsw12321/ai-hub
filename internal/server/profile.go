@@ -27,7 +27,7 @@ func (s *Server) patchProfile(w http.ResponseWriter, r *http.Request) {
 	session := sessionFrom(r.Context())
 	if username != nil {
 		now := time.Now().UTC()
-		if session.RecentlyVerifiedAt == nil || session.RecentlyVerifiedAt.After(now) || !session.RecentlyVerifiedAt.Add(s.config.ReauthMaxAge).After(now) {
+		if recentVerificationRequired(userFrom(r.Context())) && !recentlyVerified(session, now, s.config.ReauthMaxAge) {
 			httpx.WriteError(w, r, http.StatusForbidden, "authentication_error", "recent_identity_verification_required", "此操作需要在 5 分钟内再次验证身份")
 			return
 		}

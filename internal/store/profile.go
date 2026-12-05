@@ -49,7 +49,9 @@ func (s *Store) UpdateUserProfile(ctx context.Context, params UpdateUserProfileP
 			if session.RevokedAt != nil || !session.IdleExpiresAt.After(now) || !session.AbsoluteExpiresAt.After(now) {
 				return ErrNotFound
 			}
-			if params.Username != nil && (session.RecentlyVerifiedAt == nil || session.RecentlyVerifiedAt.After(now) || !session.RecentlyVerifiedAt.Add(params.VerificationMaxAge).After(now)) {
+			// Only the Owner renames with a recent verification; a member's
+			// signed-in session is enough.
+			if params.Username != nil && previous.Role != UserRoleMember && (session.RecentlyVerifiedAt == nil || session.RecentlyVerifiedAt.After(now) || !session.RecentlyVerifiedAt.Add(params.VerificationMaxAge).After(now)) {
 				return ErrProfileVerificationRequired
 			}
 			return nil

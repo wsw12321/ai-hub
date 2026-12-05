@@ -147,6 +147,7 @@ type sellerPlanInput struct {
 	MinPeriodCount *int
 	Active         *bool
 	Version        *int64
+	PurchaseLimit  *int
 }
 
 func (s *Server) decodeSellerPlan(w http.ResponseWriter, r *http.Request, updating bool) (sellerPlanInput, bool) {
@@ -156,6 +157,7 @@ func (s *Server) decodeSellerPlan(w http.ResponseWriter, r *http.Request, updati
 		"price_usd": &input.PriceUSD, "tier": &input.Tier, "period_days": &input.PeriodDays,
 		"allowance_usd": &input.AllowanceUSD, "model_ids": &input.ModelIDs,
 		"min_period_count": &input.MinPeriodCount, "active": &input.Active,
+		"purchase_limit": &input.PurchaseLimit,
 	}
 	if updating {
 		fields["version"] = &input.Version
@@ -164,6 +166,7 @@ func (s *Server) decodeSellerPlan(w http.ResponseWriter, r *http.Request, updati
 		return input, false
 	}
 	if validateBillingOperation(input.OperationID, "卖家套餐") != nil || input.MinPeriodCount == nil || input.Active == nil ||
+		!validPlanPurchaseLimit(input.PurchaseLimit) ||
 		*input.MinPeriodCount < 1 || *input.MinPeriodCount > 99 || (updating && (input.Version == nil || *input.Version < 1)) ||
 		!validBillingPeriod(input.Tier, input.PeriodDays) || !s.validBillingModels(input.ModelIDs) {
 		s.billingInputError(w, r)
@@ -175,7 +178,7 @@ func (s *Server) decodeSellerPlan(w http.ResponseWriter, r *http.Request, updati
 func (input sellerPlanInput) params(write store.BillingWriteParams, planID string) store.SellerPlanParams {
 	params := store.SellerPlanParams{BillingWriteParams: write, PlanID: planID, Name: input.Name, Description: input.Description,
 		PriceUSD: input.PriceUSD, Tier: input.Tier, PeriodDays: input.PeriodDays, AllowanceUSD: input.AllowanceUSD,
-		ModelIDs: input.ModelIDs, MinPeriodCount: *input.MinPeriodCount, Active: *input.Active}
+		ModelIDs: input.ModelIDs, MinPeriodCount: *input.MinPeriodCount, Active: *input.Active, PurchaseLimit: input.PurchaseLimit}
 	if input.Version != nil {
 		params.Version = *input.Version
 	}

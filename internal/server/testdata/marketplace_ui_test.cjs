@@ -229,14 +229,16 @@ test("the seller editor validates and keeps an unconfirmed operation for retry",
   const ui = dashboard("member", {enabled: true, max_plans_per_user: 3});
   ui.responses.push(myPlans, mySalesResponse, mySoldResponse);
   await ui.run("loadMySellerPlans()");
-  const values = {name: "新套餐", description: "说明", price_usd: "3", tier: "day", period_days: "1", allowance_usd: "20", min_period_count: "1", active: "true"};
+  const values = {name: "新套餐", description: "说明", price_usd: "3", tier: "day", period_days: "1", allowance_usd: "20", min_period_count: "1", purchase_limit: "10", active: "true"};
   ui.form("seller-plan-form", values);
   ui.node("seller-plan-models").modelPicker = {values: () => ["gpt-test"]};
   const payload = JSON.parse(ui.run('JSON.stringify(sellerPlanPayload(byId("seller-plan-form"), ["gpt-test"]))'));
   assert.deepEqual(payload, {name: "新套餐", description: "说明", price_usd: "3", tier: "day", period_days: 1, allowance_usd: "20",
-    model_ids: ["gpt-test"], min_period_count: 1, active: true});
+    model_ids: ["gpt-test"], min_period_count: 1, purchase_limit: 10, active: true});
   ui.form("seller-plan-form", {...values, name: " "});
   assert.throws(() => ui.run('sellerPlanPayload(byId("seller-plan-form"), ["gpt-test"])'), /套餐名称/);
+  ui.form("seller-plan-form", {...values, purchase_limit: "-3"});
+  assert.throws(() => ui.run('sellerPlanPayload(byId("seller-plan-form"), ["gpt-test"])'), /限购数量/);
   ui.form("seller-plan-form", values);
   const lost = new Error("network"); lost.network = true;
   ui.responses.push(lost);
@@ -268,6 +270,22 @@ test("listing, submission and usage call the seller routes", async () => {
   assert.equal(ui.node("my-plan-usage").classList.contains("hidden"), false);
   assert.match(ui.node("my-plan-usage-body").textContent, /主号/);
   assert.doesNotMatch(ui.node("my-plan-usage-summary").textContent, /member-id/);
+  ui.responses.push({plan_id: "m2", purchase_limit: 5, purchased_count: 0, purchases_remaining: 5});
+  await ui.run(`resetMySellerPlanPurchases(${JSON.stringify(myPlans.plans[1])})`);
+  assert.deepEqual(ui.calls[3], {path: "/admin/me/plans/m2/purchases/reset", method: "POST", body: {}});
+  assert.match(ui.node("my-plans-message").textContent, /已购数量重设为 0/);
+});
+
+test("a seller sees each plan's purchased count and limit", async () => {
+  const ui = dashboard("member", {enabled: true, max_plans_per_user: 3});
+  const plans = structuredClone(myPlans);
+  Object.assign(plans.plans[0], {purchase_limit: 4, purchased_count: 4, purchases_remaining: 0});
+  ui.responses.push(plans, mySalesResponse, mySoldResponse);
+  await ui.run("loadMySellerPlans()");
+  const text = ui.node("my-plans-list").textContent;
+  assert.match(text, /已购 4 \/ 限购 4 份/);
+  assert.match(text, /已售罄/);
+  assert.match(text, /已购 0 份 · 不限购/);
 });
 
 const reviews = {pending: [{...sellerPlan, id: "r1", review_status: "pending", submitted_at: "2026-11-24T09:00:00Z", subscribers: 0}],

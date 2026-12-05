@@ -4,7 +4,7 @@
 
 ## 行为
 
-- 新迁移 `0062_seller_buyer_names.sql`：`marketplace_settings.sellers_see_buyer_names`，默认 `false`。
+- 新迁移 `0063_seller_buyer_names.sql`：`marketplace_settings.sellers_see_buyer_names`，默认 `false`。
 - `PUT /admin/market/settings` 必须带 `sellers_see_buyer_names`（布尔），缺失或类型错误返回 400；审计元数据记录新旧值。
 - `GET /admin/me/sales`：开关关闭时 `buyer_name` 为空，开启时为买家显示名称；`buyer_user_id` 始终不返回；响应带 `buyer_names_visible`。
 - 新接口 `GET /admin/me/sold-subscriptions`（成员，商城关闭时 404，Owner 403，带查询参数 400）：列出由卖家套餐售出的订阅，含当前周期剩余额度、累计消耗、按模型和按账号的用量，以及 `status`（`active`、`period_exhausted`、`exhausted`、`expired`、`disabled`）和 `archived`。最多 500 个，超出时 `truncated: true`。

@@ -56,8 +56,8 @@ func TestProfileHTTPPostgresIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.send(t, "PATCH", "/admin/profile", map[string]any{"display_name": "  中文显示名称  "}, cookie, 200)
-	f.send(t, "PATCH", "/admin/profile", map[string]any{"username": "profile-http-renamed"}, cookie, 403)
-	f.send(t, "POST", "/auth/password/reauth", map[string]any{"password": password}, cookie, 200)
+	// A member changes the username on a signed-in session; only the Owner
+	// needs a recent verification.
 	conflict := f.send(t, "PATCH", "/admin/profile", map[string]any{"username": strings.ToUpper(other.Username), "display_name": "Must roll back"}, cookie, 409)
 	if !strings.Contains(conflict.Body.String(), "username_taken") {
 		t.Fatalf("wrong conflict: %s", conflict.Body)
@@ -85,6 +85,16 @@ func TestProfileHTTPPostgresIntegration(t *testing.T) {
 		t.Fatalf("original credential followed old name: %v", err)
 	}
 	f.send(t, "PATCH", "/admin/profile", map[string]any{"display_name": "Still same session"}, cookie, 200)
+	if _, err := f.s.store.DB().ExecContext(ctx, `UPDATE sessions SET recently_verified_at=NULL WHERE user_id=$1`, f.owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.send(t, "PATCH", "/admin/profile", map[string]any{"username": "profile-owner-renamed", "display_name": "Owner changed"}, f.cookie, 403)
+	if owner, err := f.s.store.GetUser(ctx, f.owner.ID); err != nil || owner.Username != f.owner.Username {
+		t.Fatalf("unverified Owner rename: %+v, %v", owner, err)
+	}
+	if _, err := f.s.store.DB().ExecContext(ctx, `UPDATE sessions SET recently_verified_at=now() WHERE user_id=$1`, f.owner.ID); err != nil {
+		t.Fatal(err)
+	}
 	f.send(t, "PATCH", "/admin/profile", map[string]any{"username": "profile-owner-renamed", "display_name": "Owner changed"}, f.cookie, 200)
 	legacy, legacySession, legacyCookie := profileHTTPMember(t, f, "water5_"+strings.Repeat("a", 32))
 	if _, err := f.s.store.DB().ExecContext(ctx, `UPDATE sessions SET recently_verified_at=NULL WHERE id=$1`, legacySession.ID); err != nil {

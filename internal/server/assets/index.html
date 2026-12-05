@@ -1914,6 +1914,8 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
       <button id="billing-plan-channel-retry" class="secondary hidden" type="button">重新加载渠道</button>
       <fieldset id="billing-plan-models" aria-label="套餐适用模型"></fieldset>
       <label>最低购买周期数<input name="min_period_count" type="number" required min="1" max="99" step="1" value="1"></label>
+      <label>限购数量（份）<input name="purchase_limit" type="number" required min="0" max="1000000" step="1" value="0" aria-describedby="billing-plan-limit-help"></label>
+      <small id="billing-plan-limit-help" class="muted">0 表示不限购。每份订阅计 1 份，续费不计入；达到数量后停止购买，可随时在套餐卡片上重置“已购”。</small>
       <label>上架状态<select name="active"><option value="false">下架</option><option value="true">上架</option></select></label>
       <p id="billing-plan-edit-warning" class="billing-purchase-warning hidden">修改保留已有绑定。新配置仅用于之后的购买和续费，已购权益保持不变。</p>
       <label>操作原因<input name="reason" required maxlength="500" autocomplete="off"></label>
@@ -1943,6 +1945,8 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
       <div id="seller-plan-models" aria-label="套餐适用模型"></div>
       <label>每周期额度（USD）<input name="allowance_usd" required inputmode="decimal" autocomplete="off" placeholder="例如 25.00"></label>
       <label>最低购买周期数<input name="min_period_count" type="number" required min="1" max="99" step="1" value="1"></label>
+      <label>限购数量（份）<input name="purchase_limit" type="number" required min="0" max="1000000" step="1" value="0" aria-describedby="seller-plan-limit-help"></label>
+      <small id="seller-plan-limit-help" class="muted">0 表示不限购。每份订阅计 1 份，续费不计入；修改限购不会重新审核，可随时重置“已购”。</small>
       <label>上架意向<select name="active"><option value="true">审核通过后上架</option><option value="false">暂不上架</option></select></label>
       <p id="seller-plan-review-warning" class="billing-purchase-warning hidden">修改价格、额度、周期、模型、名称或说明会重新进入审核，审核期间暂停销售。已售订阅的权益不变。</p>
       <p class="form-message hidden" role="alert"></p>

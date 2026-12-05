@@ -1726,8 +1726,8 @@ async function loginOIDC() {
 
 async function beginIdentityLink() {
   const current = identityLinkCurrent();
-  // Always obtain explicit local proof before leaving this site.
-  await reauthenticate(current);
+  // The Owner always gives explicit local proof before leaving this site.
+  if (recentVerificationRequired()) await reauthenticate(current);
   const result = await api("/admin/identity-link/begin", {method: "POST", body: "{}"}, current);
   requireCurrentRequest(current);
   location.assign(result.authorization_url);
@@ -1909,7 +1909,14 @@ async function submitReauthentication(event) {
   resolve?.();
 }
 
+// Only the Owner verifies again before a sensitive write; the server says so
+// per user. A missing flag keeps asking, and the server checks every write.
+function recentVerificationRequired() {
+  return state?.recent_verification_required !== false;
+}
+
 function verificationIsRecent() {
+  if (!recentVerificationRequired()) return true;
   if (!state?.recently_verified) return false;
   const expires = state.recent_verification_expires_at;
   return !expires || new Date(expires).getTime() > Date.now();
@@ -1924,7 +1931,7 @@ async function sensitiveAction(operation, current = null) {
   } catch (error) {
     requireCurrentRequest(current);
     if (error.code !== "recent_identity_verification_required") throw error;
-    if (state) state.recently_verified = false;
+    if (state) { state.recently_verified = false; state.recent_verification_required = true; }
     await reauthenticate(current);
     requireCurrentRequest(current);
     return operation();
@@ -6105,6 +6112,65 @@ function billingAmountTierText(plan) {
   return `每份每期的金额决定额度倍率，基础为 1 倍。${tiers.join("，")}。适用已超过的最高门槛。`;
 }
 
+/*
+ * Purchase limits: a plan's merchant (the Owner for official plans, the seller
+ * for member plans) caps how many subscriptions may be bought from it; 0 means
+ * no limit. Each subscription counts as one and renewals never count. Buyers
+ * see the limit and what is left; only the merchant sees how many were bought
+ * and can reset that count to 0.
+ */
+const maxPlanPurchaseLimit = 1000000;
+
+function planPurchaseLimit(plan) {
+  const limit = Number(plan?.purchase_limit || 0);
+  return Number.isSafeInteger(limit) && limit > 0 ? limit : 0;
+}
+
+// What a limited plan has left. A limited plan without a valid figure reads
+// as sold out: the server decides either way.
+function planPurchasesRemaining(plan) {
+  const limit = planPurchaseLimit(plan);
+  if (!limit) return Infinity;
+  const remaining = Number(plan?.purchases_remaining);
+  return Number.isSafeInteger(remaining) && remaining > 0 ? Math.min(remaining, limit) : 0;
+}
+
+function planSoldOut(plan) {
+  return planPurchasesRemaining(plan) <= 0;
+}
+
+function planPurchaseLimitText(plan, merchant = false) {
+  const limit = planPurchaseLimit(plan);
+  if (merchant) {
+    const bought = `已购 ${formatInteger(plan?.purchased_count)}${limit ? ` / 限购 ${formatInteger(limit)}` : ""} 份`;
+    const since = plan?.purchases_counted_since ? ` · 自 ${formatDateTime(plan.purchases_counted_since, "")} 起计` : "";
+    return `${bought}${limit ? "" : " · 不限购"}${since}`;
+  }
+  if (!limit) return "";
+  const remaining = planPurchasesRemaining(plan);
+  return `限购 ${formatInteger(limit)} 份 · ${remaining > 0 ? `剩余 ${formatInteger(remaining)} 份` : "已售罄"}`;
+}
+
+function planPurchaseLimitInput(value) {
+  const text = String(value ?? "").trim();
+  const limit = Number(text);
+  if (!/^\d{1,7}$/.test(text) || !Number.isSafeInteger(limit) || limit > maxPlanPurchaseLimit) {
+    throw new Error("限购数量须为 0–1000000 的整数，0 表示不限购。");
+  }
+  return limit;
+}
+
+async function resetBillingPlanPurchases(plan) {
+  if (loggingOut || state?.user?.role !== "owner") return;
+  if (!window.confirm?.(`将「${plan.name}」的已购数量重设为 0？限购数量不变，已售订阅不受影响。`)) return;
+  const generation = identityGeneration, actor = state.user.id;
+  const current = () => !loggingOut && generation === identityGeneration && state?.user?.id === actor && state.user.role === "owner";
+  await sensitiveAction(() => api(`/admin/billing/plans/${encodeURIComponent(plan.id)}/purchases/reset`, {method: "POST", body: "{}"}, current), current);
+  if (!current()) return;
+  billingPlanMessage(`已将「${plan.name}」的已购数量重设为 0。`, false);
+  await loadBillingPlans();
+}
+
 function renderBillingPlans() {
   const host = byId("billing-plans");
   if (!host) return;
@@ -6126,11 +6192,15 @@ function renderBillingPlans() {
       const discounted = Boolean(ratio);
       const zhe = discounted ? discountZheText(ratio) : "";
       const dataset = discounted ? {planID: plan.id, discount: ratio} : {planID: plan.id};
+      const merchant = state?.user?.role === "owner" && !seller;
+      const soldOut = planSoldOut(plan);
+      const limitText = planPurchaseLimitText(plan, merchant);
       const card = element("article", {className: `billing-plan-card${seller ? " seller-plan" : ""}`, dataset},
       element("header", {}, element("h4", {text: plan.name}),
         seller ? element("span", {className: "status-badge", text: "成员套餐", dataset: {status: "pending"}}) : null,
         discounted ? element("span", {className: "status-badge", text: `官方 ${zhe}`, dataset: {status: "discount"}}) : null,
-        element("span", {className: "status-badge", text: plan.active ? "已上架" : "已下架", dataset: {status: plan.active ? "active" : "disabled"}})),
+        element("span", {className: "status-badge", text: plan.active ? "已上架" : "已下架", dataset: {status: plan.active ? "active" : "disabled"}}),
+        soldOut ? element("span", {className: "status-badge", text: "已售罄", dataset: {status: "disabled"}}) : null),
       seller ? element("p", {className: "seller-plan-seller", text: `卖家：${plan.seller_name || "成员"}`}) : null,
       plan.description ? element("p", {className: "seller-plan-description", text: plan.description}) : null,
       custom ? element("strong", {className: "billing-plan-price", text: "自选每期金额"})
@@ -6146,6 +6216,7 @@ function renderBillingPlans() {
       !seller && plan.channel ? element("p", {className: "billing-plan-scope", text: billingChannelText(plan.channel)}) : null,
       custom ? element("p", {text: billingAmountTierText(plan)}) : null,
       element("p", {text: `${custom ? "" : `每期额度 ${formatUSD(plan.allowance_usd)} · `}${plan.min_period_count} 期起购`}),
+      limitText ? element("p", {className: "billing-plan-limit", text: limitText}) : null,
       seller ? element("p", {className: "billing-plan-scope", text: marketPlanProviderText(plan)}) : null,
       seller && plan.third_party_api ? element("p", {className: "billing-purchase-warning", text: "含第三方 API 供应商：对方能看到经它处理的请求内容。"}) : null,
       seller && plan.own ? element("p", {className: "muted", text: "这是你发布的套餐，不能自己购买。"}) : null,
@@ -6155,7 +6226,7 @@ function renderBillingPlans() {
       !seller && billingPlanScopes ? element("p", {className: "billing-plan-scope", text: billingPlanScopeText(billingPlanScopes[plan.id])}) : null,
       element("small", {text: "每次购买或续费最多 99 期，续费累计不限 99 期。"}));
     const actions = element("div", {className: "actions"});
-    if (plan.active && !plan.own && selectedBillingUserID() === state?.user?.id) {
+    if (plan.active && !plan.own && !planSoldOut(plan) && selectedBillingUserID() === state?.user?.id) {
       const buy = element("button", {type: "button", text: "购买订阅", dataset: {billingBuy: plan.id}});
       buy.addEventListener("click", () => openBillingPurchase(plan, "purchase"));
       actions.append(buy);
@@ -6164,6 +6235,9 @@ function renderBillingPlans() {
       const edit = element("button", {type: "button", className: "secondary", text: "编辑套餐", dataset: {billingPlanEdit: plan.id}});
       edit.addEventListener("click", () => openBillingPlanEditor(plan));
       actions.append(edit);
+      const reset = element("button", {type: "button", className: "secondary", text: "重置已购", dataset: {billingPlanEdit: plan.id}});
+      reset.addEventListener("click", () => runButton(reset, () => resetBillingPlanPurchases(plan)));
+      actions.append(reset);
       const remove = element("button", {type: "button", className: "danger", text: "删除", dataset: {billingPlanEdit: plan.id}});
       remove.addEventListener("click", () => deleteBillingPlan(plan));
       actions.append(remove);
@@ -6466,6 +6540,9 @@ function billingPurchaseQuote(draft, form) {
   const plan = draft.plan;
   const count = billingPlanPeriodCount(form.elements.period_count.value, plan.min_period_count);
   const quantity = draft.kind === "purchase" ? billingPlanPeriodCount(form.elements.quantity.value, 1, "购买数量") : 1;
+  if (draft.kind === "purchase" && quantity > planPurchasesRemaining(plan)) {
+    throw new Error(planSoldOut(plan) ? "套餐已售罄，等待商家重置限购后才能购买。" : `该套餐剩余可购 ${formatInteger(planPurchasesRemaining(plan))} 份，请减少购买数量。`);
+  }
   const custom = Boolean(plan.amount_tiers?.length);
   const price = custom ? form.elements.amount_usd.value.trim() : plan.price_usd;
   if (!billingPlanDecimalPattern.test(price) || decimalUnits(price) <= 0n) {
@@ -6882,7 +6959,7 @@ function bindOfficialDiscountUI() {
 }
 
 function openBillingPurchase(plan, kind = "purchase", subscription = null) {
-  if (!billingSourceReady() || billingPlanOperation || !plan || kind === "purchase" && !plan.active) return;
+  if (!billingSourceReady() || billingPlanOperation || !plan || kind === "purchase" && (!plan.active || planSoldOut(plan))) return;
   if (kind === "renewal" && (!subscription?.can_renew || subscription.plan?.id !== plan.id)) return;
   const version = subscription?.config_version ?? 0;
   if (!Number.isSafeInteger(version) || !Number.isSafeInteger(plan.version)) {
@@ -6903,6 +6980,7 @@ function openBillingPurchase(plan, kind = "purchase", subscription = null) {
   form.reset();
   const custom = Boolean(plan.amount_tiers?.length);
   form.elements.quantity.value = "1";
+  form.elements.quantity.max = String(Math.min(99, planPurchasesRemaining(plan)));
   form.elements.quantity.required = kind === "purchase";
   form.elements.amount_usd.required = custom;
   byId("billing-purchase-quantity").classList.toggle("hidden", kind === "renewal");
@@ -6917,7 +6995,8 @@ function openBillingPurchase(plan, kind = "purchase", subscription = null) {
   byId("billing-purchase-third-party")?.classList.toggle("hidden", !thirdParty);
   byId("billing-purchase-title").textContent = kind === "renewal" ? "续费当前套餐" : "购买订阅";
   renderBillingPurchasePlan(billingPurchaseDraft);
-  byId("billing-purchase-minimum").textContent = `每期 ${billingPeriodDays(plan)} 天，每份可选 ${plan.min_period_count}–99 期。${discount ? "总价由服务端按折后单价计算。" : ""}`;
+  const limited = kind === "purchase" && planPurchaseLimit(plan) ? `${planPurchaseLimitText(plan)}，每份订阅计 1 份。` : "";
+  byId("billing-purchase-minimum").textContent = `每期 ${billingPeriodDays(plan)} 天，每份可选 ${plan.min_period_count}–99 期。${limited}${discount ? "总价由服务端按折后单价计算。" : ""}`;
   setLocalMessage(form);
   updateBillingPurchaseSummary();
   syncBillingPlanControls();
@@ -7037,6 +7116,7 @@ function openBillingPlanEditor(plan = null, deleting = false) {
   for (const [name, value] of Object.entries({name: plan?.name || "", price_usd: amountPricing ? "" : plan?.price_usd || "",
     pricing_mode: amountPricing ? "amount" : "fixed", tier: plan?.tier || "day",
     allowance_usd: amountPricing ? "" : plan?.allowance_usd || "", min_period_count: plan?.min_period_count || 1,
+    purchase_limit: planPurchaseLimit(plan),
     active: String(plan?.active === true), period_days: plan?.period_days || 1, reason: ""})) form.elements[name].value = String(value);
   byId("billing-plan-amount-tiers").replaceChildren();
   for (const tier of plan?.amount_tiers || []) addBillingPlanTier(tier);
@@ -7103,7 +7183,8 @@ async function submitBillingPlan() {
   }
   const payload = {name: String(data.get("name") || "").trim(), tier: String(data.get("tier") || ""),
     channel_id: String(data.get("channel_id") || ""), period_days: billingFormPeriodDays(form), model_ids: selectedPickerModels("billing-plan-models"),
-    min_period_count: billingPlanPeriodCount(data.get("min_period_count")), active: data.get("active") === "true", reason: billingReason(form)};
+    min_period_count: billingPlanPeriodCount(data.get("min_period_count")), purchase_limit: planPurchaseLimitInput(data.get("purchase_limit")),
+    active: data.get("active") === "true", reason: billingReason(form)};
   if (!payload.name) throw new Error("请输入套餐名称。");
   if (!billingPlanChannelsReady || !payload.channel_id) throw new Error("请选择套餐渠道。");
   if (form.elements.pricing_mode.value === "amount") {
@@ -13792,14 +13873,17 @@ function renderMySellerPlans() {
         : plan.admin_suspended ? null : sellerPlanAction("上架", () => setMySellerPlanListing(plan, true)),
       sellerPlanAction("供应商范围", async () => openBillingPlanScope(plan, true)),
       sellerPlanAction("查看用量", () => showMySellerPlanUsage(plan)),
+      sellerPlanAction("重置已购", () => resetMySellerPlanPurchases(plan)),
       sellerPlanAction("删除", () => deleteMySellerPlan(plan), "danger"));
     return element("article", {className: "billing-plan-card seller-plan", dataset: {planID: plan.id}},
       element("header", {}, element("h4", {text: plan.name}),
-        element("span", {className: "status-badge", text: sellerPlanStatusText(plan), dataset: {status: sellerPlanStatusKind(plan)}})),
+        element("span", {className: "status-badge", text: sellerPlanStatusText(plan), dataset: {status: sellerPlanStatusKind(plan)}}),
+        planSoldOut(plan) ? element("span", {className: "status-badge", text: "已售罄", dataset: {status: "disabled"}}) : null),
       plan.description ? element("p", {className: "seller-plan-description", text: plan.description}) : null,
       element("strong", {className: "billing-plan-price", text: `${formatUSD(plan.price_usd)} / 期`}),
       element("p", {text: `每期 ${billingPeriodDays(plan)} 天 · ${billingModelText(billingModels(plan))}`}),
       element("p", {text: `每期额度 ${formatUSD(plan.allowance_usd)} · ${plan.min_period_count} 期起购 · 有效订阅 ${formatInteger(plan.subscribers)} 个`}),
+      element("p", {className: "billing-plan-limit", text: planPurchaseLimitText(plan, true)}),
       element("p", {className: "billing-plan-scope", text: sellerScopeText(mySellerPlans.scopes[plan.id])}),
       plan.review_status === "rejected" && plan.review_note ? element("p", {className: "billing-purchase-warning", text: `驳回原因：${plan.review_note}`}) : null,
       plan.review_status === "pending" ? element("p", {className: "muted", text: "等待 Owner 审核，审核通过前不会出现在商城。"}) : null,
@@ -13901,7 +13985,8 @@ function openSellerPlanEditor(plan = null) {
   form.reset();
   for (const [name, value] of Object.entries({name: plan?.name || "", description: plan?.description || "", price_usd: plan?.price_usd || "",
     tier: plan?.tier || "day", period_days: plan?.period_days || 1, allowance_usd: plan?.allowance_usd || "",
-    min_period_count: plan?.min_period_count || 1, active: String(plan ? plan.active === true : true)})) form.elements[name].value = String(value);
+    min_period_count: plan?.min_period_count || 1, purchase_limit: planPurchaseLimit(plan),
+    active: String(plan ? plan.active === true : true)})) form.elements[name].value = String(value);
   byId("seller-plan-dialog-title").textContent = plan ? "编辑套餐" : "发布套餐";
   byId("seller-plan-review-warning").classList.toggle("hidden", !plan || plan.review_status === "draft");
   setLocalMessage(form);
@@ -13914,7 +13999,8 @@ function sellerPlanPayload(form, models) {
   const value = (name) => String(form.elements[name].value || "").trim();
   const payload = {name: value("name"), description: value("description"), price_usd: value("price_usd"), tier: value("tier"),
     period_days: billingFormPeriodDays(form), allowance_usd: value("allowance_usd"),
-    model_ids: models, min_period_count: billingPlanPeriodCount(value("min_period_count")), active: value("active") === "true"};
+    model_ids: models, min_period_count: billingPlanPeriodCount(value("min_period_count")),
+    purchase_limit: planPurchaseLimitInput(value("purchase_limit")), active: value("active") === "true"};
   if (!payload.name) throw new Error("请输入套餐名称。");
   if ([...payload.description].length > 1000) throw new Error("套餐说明最多 1000 个字。");
   billingPlanTotal(payload.price_usd, 1);
@@ -13986,6 +14072,15 @@ async function deleteMySellerPlan(plan) {
   if (!window.confirm?.(`删除套餐「${plan.name}」？已售订阅照常服务到期，但不能再续费。`)) return;
   sellerPlanOperation = makeSellerPlanOperation(`/admin/me/plans/${encodeURIComponent(plan.id)}`, "DELETE", {version: plan.version}, `已删除「${plan.name}」。`);
   await runSellerPlanOperation(sellerPlanOperation);
+}
+
+async function resetMySellerPlanPurchases(plan) {
+  if (!window.confirm?.(`将「${plan.name}」的已购数量重设为 0？限购数量不变，已售订阅不受影响。`)) return;
+  const identity = mySellerPlansCurrent();
+  await sensitiveAction(() => api(`/admin/me/plans/${encodeURIComponent(plan.id)}/purchases/reset`, {method: "POST", body: "{}"}, identity), identity);
+  if (!identity()) return;
+  mySellerPlansMessage(`已将「${plan.name}」的已购数量重设为 0。`, false);
+  await loadMySellerPlans();
 }
 
 async function showMySellerPlanUsage(plan) {

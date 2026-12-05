@@ -114,15 +114,20 @@ func lockExternalIdentityUser(ctx context.Context, tx *sql.Tx, userID string) (U
 	return user, mapDBError("lock external identity user", err)
 }
 
-func (s *Store) lockExternalIdentitySession(ctx context.Context, tx *sql.Tx, userID, sessionID string, at time.Time) (time.Time, error) {
+// lockExternalIdentitySession locks the acting session of user, which the
+// caller has locked. Only the Owner also needs a verification within the last
+// five minutes; a member's active session is enough.
+func (s *Store) lockExternalIdentitySession(ctx context.Context, tx *sql.Tx, user User, sessionID string, at time.Time) (time.Time, error) {
 	session, err := scanSession(tx.QueryRowContext(ctx, `SELECT `+sessionColumns+
-		` FROM sessions WHERE id=$1 AND user_id=$2 FOR UPDATE`, sessionID, userID))
+		` FROM sessions WHERE id=$1 AND user_id=$2 FOR UPDATE`, sessionID, user.ID))
 	if err != nil {
 		return time.Time{}, mapDBError("lock external identity session", err)
 	}
 	at = s.externalIdentityTime(at)
-	if session.RevokedAt != nil || !session.IdleExpiresAt.After(at) || !session.AbsoluteExpiresAt.After(at) ||
-		session.RecentlyVerifiedAt == nil || !session.RecentlyVerifiedAt.After(at.Add(-5*time.Minute)) || session.RecentlyVerifiedAt.After(at) {
+	if session.RevokedAt != nil || !session.IdleExpiresAt.After(at) || !session.AbsoluteExpiresAt.After(at) {
+		return time.Time{}, fmt.Errorf("%w: active session required", ErrNotFound)
+	}
+	if user.Role != UserRoleMember && (session.RecentlyVerifiedAt == nil || !session.RecentlyVerifiedAt.After(at.Add(-5*time.Minute)) || session.RecentlyVerifiedAt.After(at)) {
 		return time.Time{}, fmt.Errorf("%w: recent session verification required", ErrNotFound)
 	}
 	return at, nil
@@ -137,18 +142,19 @@ func (s *Store) LinkExternalIdentity(ctx context.Context, params LinkExternalIde
 	}
 	var identity ExternalIdentity
 	err := s.withTx(ctx, nil, func(tx *sql.Tx) error {
-		if _, err := lockExternalIdentityUser(ctx, tx, params.UserID); err != nil {
+		user, err := lockExternalIdentityUser(ctx, tx, params.UserID)
+		if err != nil {
 			return err
 		}
 		var existing string
-		err := tx.QueryRowContext(ctx, `SELECT id FROM external_identities WHERE user_id=$1 AND unlinked_at IS NULL FOR UPDATE`, params.UserID).Scan(&existing)
+		err = tx.QueryRowContext(ctx, `SELECT id FROM external_identities WHERE user_id=$1 AND unlinked_at IS NULL FOR UPDATE`, params.UserID).Scan(&existing)
 		if err == nil {
 			return fmt.Errorf("%w: user already has an external identity", ErrConflict)
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return mapDBError("lock current external identity", err)
 		}
-		params.At, err = s.lockExternalIdentitySession(ctx, tx, params.UserID, params.SessionID, params.At)
+		params.At, err = s.lockExternalIdentitySession(ctx, tx, user, params.SessionID, params.At)
 		if err != nil {
 			return err
 		}
@@ -224,16 +230,16 @@ func (s *Store) CompleteExternalLogin(ctx context.Context, params CompleteExtern
 func (s *Store) UnlinkExternalIdentity(ctx context.Context, userID, sessionID string, at time.Time) (ExternalIdentity, error) {
 	var identity ExternalIdentity
 	err := s.withTx(ctx, nil, func(tx *sql.Tx) error {
-		if _, err := lockExternalIdentityUser(ctx, tx, userID); err != nil {
+		user, err := lockExternalIdentityUser(ctx, tx, userID)
+		if err != nil {
 			return err
 		}
-		var err error
 		identity, err = scanExternalIdentity(tx.QueryRowContext(ctx, `SELECT `+externalIdentityColumns+
 			` FROM external_identities WHERE user_id=$1 AND unlinked_at IS NULL FOR UPDATE`, userID))
 		if err != nil {
 			return mapDBError("lock external identity to unlink", err)
 		}
-		at, err = s.lockExternalIdentitySession(ctx, tx, userID, sessionID, at)
+		at, err = s.lockExternalIdentitySession(ctx, tx, user, sessionID, at)
 		if err != nil {
 			return err
 		}

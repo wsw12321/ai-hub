@@ -562,6 +562,9 @@ type adminStateResponse struct {
 	LoginMethods                store.LoginMethods    `json:"login_methods"`
 	RecentlyVerified            bool                  `json:"recently_verified"`
 	RecentVerificationExpiresAt *time.Time            `json:"recent_verification_expires_at"`
+	// RecentVerificationRequired: sensitive writes by this user need a
+	// verification within the last five minutes. Only the Owner's do.
+	RecentVerificationRequired bool `json:"recent_verification_required"`
 }
 
 type adminUser struct {
@@ -628,6 +631,7 @@ func newAdminStateResponse(
 		APIKeys: make([]adminAPIKey, 0, len(keys)), Passkeys: make([]adminPasskey, 0, len(credentials)),
 		LoginMethods:     methods,
 		RecentlyVerified: recent, RecentVerificationExpiresAt: verificationExpires,
+		RecentVerificationRequired: recentVerificationRequired(user),
 	}
 	for _, value := range devices {
 		response.Devices = append(response.Devices, adminDevice{

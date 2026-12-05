@@ -19,18 +19,65 @@ export type OAuth = { id: string; url: string; expires_in: number };
 export type QuotaSnapshot = {quota: Quota[]; observed_at?: string; cooldown_until?: string; windows?: {window: string; used_percent?: number; reset_at?: string; status: string}[]};
 export type Quota = { model: string; remaining_fraction?: number; reset_time?: string; observed_at?: string; cooldown_until?: string };
 
-async function request<T>(path: string, method = 'GET', data?: unknown): Promise<T> {
-  const response = await fetch('/admin/cpa/api/' + path, {
+export class APIError extends Error {
+  readonly status: number;
+  readonly code: string;
+  constructor(message: string, status: number, code = '') {
+    super(message);
+    this.name = 'APIError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+// The Gateway refuses the Owner's credential operations without an identity
+// verification in the last five minutes. The panel then asks for one and
+// repeats the refused request once; it never stores the request.
+export const verificationRequiredCode = 'recent_identity_verification_required';
+
+type Verifier = () => Promise<void>;
+let verifier: Verifier | null = null;
+let verifying: Promise<void> | null = null;
+
+export function setVerifier(value: Verifier | null): void {
+  verifier = value;
+  verifying = null;
+}
+
+// Concurrent refusals share one verification.
+function verifyOnce(active: Verifier): Promise<void> {
+  if (!verifying) {
+    const pending = active().finally(() => { if (verifying === pending) verifying = null; });
+    verifying = pending;
+  }
+  return verifying;
+}
+
+async function errorFrom(response: Response): Promise<APIError> {
+  const payload = await response.json().catch(() => ({}));
+  return new APIError(payload?.error?.message || `操作未完成 (${response.status})`, response.status, typeof payload?.error?.code === 'string' ? payload.error.code : '');
+}
+
+function send(path: string, method: string, data?: unknown): Promise<Response> {
+  return fetch('/admin/cpa/api/' + path, {
     method,
     credentials: 'same-origin',
     redirect: 'error',
     headers: data === undefined ? {} : { 'Content-Type': 'application/json' },
     body: data === undefined ? undefined : JSON.stringify(data),
   });
-  if (!response.ok) {
-    const payload = await response.json().catch(() => ({}));
-    throw new Error(payload?.error?.message || `操作未完成 (${response.status})`);
+}
+
+async function request<T>(path: string, method = 'GET', data?: unknown): Promise<T> {
+  let response = await send(path, method, data);
+  const active = verifier;
+  if (response.status === 403 && method !== 'GET' && active) {
+    const error = await errorFrom(response);
+    if (error.code !== verificationRequiredCode) throw error;
+    await verifyOnce(active);
+    response = await send(path, method, data);
   }
+  if (!response.ok) throw await errorFrom(response);
   return response.json();
 }
 
