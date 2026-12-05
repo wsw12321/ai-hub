@@ -1,6 +1,8 @@
 # CPA 账号授权与凭据维护
 
-Owner 登录 Gateway 后，从“CPA 授权管理”进入 `/admin/cpa/`。该页面复用 Gateway 会话。凭据导入、OAuth、刷新、启停、查询额度及删除要求近期身份验证和同源请求；需要重新验证时，返回 Gateway 完成身份验证后再操作。
+Owner 登录 Gateway 后，从“CPA 授权管理”进入 `/admin/cpa/`。该页面复用 Gateway 会话。凭据导入、OAuth、刷新、启停、查询额度及删除要求近期身份验证和同源请求。
+
+Gateway 因验证过期（`recent_identity_verification_required`）拒绝某个写操作时，页面立即弹出“再次验证身份”窗口，按账号已有的方式列出 Passkey、密码和吾水阁账号，验证成功后自动重做刚才那一次操作；取消则放弃该操作，不会重试。同一时刻多个被拒绝的操作共用一次验证。选择吾水阁账号时页面前往 SSO 授权，回调页带 `?verified=water5` 返回 `/admin/cpa/` 并提示重新执行操作（跳转会离开页面，原操作无法自动续上）；返回标记只在会话存储中保存 `{"page":"cpa"}`，不保存密码、凭据或待执行的请求。读取操作和其他错误码不会触发验证。验证与截图见[身份验证范围](owner-reauth-validation.md)。
 
 页面的源码基线是 Management Center `v1.25.0`，固定提交 `b87b9487f63e08ad97b1fb4e7c17b4adb811b922`。仓库保存其 `Button`、`Card` 组件、许可证和原始依赖锁，并使用专门的 Gateway 页面及 API 层。它是受限的源码衍生版本，未嵌入上游完整 SPA。`deploy/cpa-panel/UPSTREAM.json` 和 `upstream.sha256` 记录具体来源；构建结果嵌入 Gateway。
 

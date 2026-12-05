@@ -512,8 +512,8 @@ OAuth 卷不属于备份。灾备恢复、卷损坏或 refresh token 失效后�
 URL fragment，不能作为 query string。
 
 Owner 完成 Passkey 注册后，邀请、恢复、API Key 创建、查看、启停、删除和其他
-敏感操作都在 HTTPS 管理界面完成并要求近期二次验证。新创建的 API Key 可在再次
-验证后查看；迁移前 Key 因没有密文会明确显示不可查看。不要截图、记录或通过聊天系统转发
+敏感操作都在 HTTPS 管理界面完成，Owner 的操作要求近期二次验证（成员只需登录状态）。
+新创建的 API Key 可再次查看；迁移前 Key 因没有密文会明确显示不可查看。不要截图、记录或通过聊天系统转发
 API Key、恢复码、邀请 fragment 或 Passkey challenge。
 
 Owner 在“邀请管理”创建注册邀请码，或从群组详情创建仅供已有账号入群的邀请。
@@ -712,8 +712,9 @@ Owner 创建或编辑平台套餐时，可以选择自定义金额并设置周�
 | 接口 | 用途 |
 | --- | --- |
 | `GET /admin/billing/plans` | 查询上架套餐及可读取的 `official_discount`；Owner 可用 `include_inactive=true` 包含下架套餐 |
-| `POST /admin/billing/plans` | Owner 创建套餐，须指定 `channel_id`。固定价提交 `price_usd` 和 `allowance_usd`，自定义金额提交 `amount_tiers`，例如 `[{"threshold_usd":"10","multiplier":"1.5"},{"threshold_usd":"20","multiplier":"2"}]` |
-| `PUT /admin/billing/plans/{plan_id}` | Owner 编辑／上下架，携带 `version` |
+| `POST /admin/billing/plans` | Owner 创建套餐，须指定 `channel_id`。固定价提交 `price_usd` 和 `allowance_usd`，自定义金额提交 `amount_tiers`，例如 `[{"threshold_usd":"10","multiplier":"1.5"},{"threshold_usd":"20","multiplier":"2"}]`。可选 `purchase_limit`（0–1000000，0 为不限购） |
+| `PUT /admin/billing/plans/{plan_id}` | Owner 编辑／上下架，携带 `version`；省略 `purchase_limit` 时保持原限购 |
+| `POST /admin/billing/plans/{plan_id}/purchases/reset` | Owner 把官方套餐的“已购”重设为 0，请求体 `{}` |
 | `DELETE /admin/billing/plans/{plan_id}` | Owner 逻辑删除并解除绑定，携带 `version` |
 | `POST /admin/billing/users/{user_id}/subscriptions` | Owner 新增独立订阅 |
 | `PUT/DELETE /admin/billing/users/{user_id}/subscriptions/{subscription_id}` | Owner 重开／停用指定订阅 |
@@ -731,6 +732,15 @@ Owner 创建或编辑平台套餐时，可以选择自定义金额并设置周�
 省略按 `1` 处理；与当前折扣不一致时返回 `409 official_discount_changed`，需刷新后重新确认。
 打折成交的响应和流水快照带 `discount`。Owner 修改折扣须近期身份验证，版本过期返回
 `409 official_discount_conflict`。见[官方折扣验证记录](official-discount-validation.md)。
+
+### 套餐限购（0062）
+
+迁移 `0062_plan_purchase_limits.sql` 新增 `billing_plan_purchase_limits`，只建表、不改已有数据：
+升级后所有套餐不限购，“已购”从 0 开始计（升级前的购买不计入）。新购每份订阅计 1 份，
+续费不计入；剩余不足时整笔购买返回 `409 plan_sold_out`，不扣款。限购和计数不进入套餐版本，
+只改限购不会让用户的报价失效，也不会让成员套餐重新审核。重置只把已购数量改为 0 并写审计
+`billing.plan_purchases_reset`。新二进制可直接升级；回滚到旧二进制前须先回滚数据库（迁移只前进，
+带未知迁移的数据库会拒绝旧二进制）。见[套餐限购验证记录](plan-purchase-limits-validation.md)。
 
 模型选择器统一支持 GPT、Gemini、Claude 分组、搜索、品牌／全部选择、清空和部分
 选中状态。订阅、套餐、批量订阅、现金和群组的选择器在每个分组另有“全系”选项。

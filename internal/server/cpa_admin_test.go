@@ -291,4 +291,15 @@ func TestCPAManagementAssetsPreserveCSPAndRestrictedSurface(t *testing.T) {
 			t.Errorf("forbidden panel capability %s", forbidden)
 		}
 	}
+	// A credential operation refused for want of a recent verification opens
+	// the panel's own verification and repeats the request.
+	for _, required := range []string{"recent_identity_verification_required", "/auth/reauth/begin", "/auth/reauth/finish", "/auth/password/reauth", "/auth/oidc/reauth/begin", "再次验证身份"} {
+		if !strings.Contains(string(data), required) {
+			t.Errorf("panel bundle is missing verification step %s", required)
+		}
+	}
+	// The only browser storage is the SSO return marker; never credentials or operations.
+	if strings.Count(string(data), "sessionStorage") != 1 || !strings.Contains(string(data), `cg_oidc_reauth_return`) {
+		t.Error("panel storage must be limited to the SSO return marker")
+	}
 }

@@ -72,32 +72,42 @@ Owner 可据此联系卖家或下架套餐、人工处理买家余额。见[运�
 - 一次购买在一个事务里完成：按用户 ID 顺序锁定买家和卖家的账户（两个成员互相购买也不会死锁），扣买家现金，新增订阅，给卖家新建一笔现金额度并记流水，写成交记录。任何一步失败都整体回滚，例如余额不足时卖家不会收到款项。
 - 同一个 `operation_id` 重复提交只执行一次，返回第一次的结果。
 
+## 限购
+
+- 发布或修改套餐时可填写“限购数量”（`purchase_limit`，0–1,000,000，0 表示不限购，省略时保持原值）。修改限购不改变套餐版本，审核通过的成员套餐也不会因此重新审核。
+- 每购买一份订阅计 1 份（一次买 3 份计 3 份），续费不计入。剩余份数不足时整笔购买被拒绝（`409 plan_sold_out`），不扣款、不建订阅；已售罄的套餐仍可续费。
+- 买家在商城看到“限购 N 份 · 剩余 M 份”或“已售罄”，看不到已购数量；卖家和 Owner 在自己的套餐卡片上看到“已购 X / 限购 N 份”和起算时间。
+- 商家随时可以“重置已购”：官方套餐由 Owner 重置，成员套餐只能由卖家本人重置（Owner 和其他成员都得到 404）。重置把已购数量设为 0、起算时间设为当前，限购数量不变，并写入审计 `billing.plan_purchases_reset`（记录重置前的数量）。商城关闭时成员不能重置。
+- 计数与限额在购买事务内用独立的计数行加锁判定，并发购买最后几份时恰好卖出限额，不会超卖。详见[验证记录](plan-purchase-limits-validation.md)。
+
 ## 接口
 
 | 方法与路径 | 用途 | 权限 |
 |---|---|---|
 | `GET /admin/market/plans` | 在售套餐（平台与成员） | 已登录 |
 | `GET /admin/me/plans` | 我的套餐、范围与可选账号 | 成员 |
-| `POST /admin/me/plans` | 发布（草稿） | 成员，近期验证 |
-| `PUT /admin/me/plans/{id}` | 修改（含 `version`） | 成员，近期验证 |
-| `DELETE /admin/me/plans/{id}` | 删除（`operation_id`、`version`） | 成员，近期验证 |
-| `PUT /admin/me/plans/{id}/provider-scope` | 供应商范围 | 成员，近期验证 |
-| `POST /admin/me/plans/{id}/submit` | 提交审核（`version`） | 成员，近期验证 |
-| `PUT /admin/me/plans/{id}/listing` | 上架或下架（`operation_id`、`version`、`active`） | 成员，近期验证 |
+| `POST /admin/me/plans` | 发布（草稿） | 成员（登录即可） |
+| `PUT /admin/me/plans/{id}` | 修改（含 `version`） | 成员（登录即可） |
+| `DELETE /admin/me/plans/{id}` | 删除（`operation_id`、`version`） | 成员（登录即可） |
+| `PUT /admin/me/plans/{id}/provider-scope` | 供应商范围 | 成员（登录即可） |
+| `POST /admin/me/plans/{id}/submit` | 提交审核（`version`） | 成员（登录即可） |
+| `PUT /admin/me/plans/{id}/listing` | 上架或下架（`operation_id`、`version`、`active`） | 成员（登录即可） |
+| `POST /admin/me/plans/{id}/purchases/reset` | 把本人套餐的“已购”重设为 0，请求体为 `{}` | 成员（登录即可） |
 | `GET /admin/me/plans/{id}/usage` | 套餐用量（按账号） | 成员 |
 | `GET /admin/me/sales?limit=&offset=` | 销售收入（买家匿名） | 成员 |
-| `POST /admin/billing/me/purchases` | 购买，可带 `acknowledge_third_party`、`discount_ratio`（平台套餐的官方折扣，成员套餐忽略） | 已登录，近期验证 |
-| `POST /admin/billing/me/subscriptions/{id}/renewals` | 续费，可带 `acknowledge_third_party`、`discount_ratio`（同上） | 已登录，近期验证 |
-| `PUT /admin/billing/me/subscriptions/{id}/third-party-consent` | `{"acknowledged": bool}`，确认或撤回卖家 API Key 供应商（只接受本人的成员套餐订阅） | 已登录，近期验证 |
+| `POST /admin/billing/me/purchases` | 购买，可带 `acknowledge_third_party`、`discount_ratio`（平台套餐的官方折扣，成员套餐忽略） | 已登录（Owner 须近期验证） |
+| `POST /admin/billing/me/subscriptions/{id}/renewals` | 续费，可带 `acknowledge_third_party`、`discount_ratio`（同上） | 已登录（Owner 须近期验证） |
+| `PUT /admin/billing/me/subscriptions/{id}/third-party-consent` | `{"acknowledged": bool}`，确认或撤回卖家 API Key 供应商（只接受本人的成员套餐订阅） | 已登录（Owner 须近期验证） |
 | `GET /admin/market/reviews` | 待审核与全部成员套餐 | Owner |
 | `POST /admin/market/reviews/{id}` | `{"decision": "approve"|"reject", "note", "version"}` | Owner，近期验证 |
 | `PUT /admin/market/plans/{id}/suspend` | `{"suspended": bool, "reason"}` | Owner，近期验证 |
 | `GET /admin/market/sales?limit=&offset=` | 全部成交 | Owner |
+| `POST /admin/billing/plans/{id}/purchases/reset` | 把官方套餐的“已购”重设为 0，请求体为 `{}` | Owner，近期验证 |
 | `PUT /admin/billing/official-discount` | `{"enabled": bool, "ratio", "revision", "operation_id"}`，只作用于平台套餐 | Owner，近期验证 |
 
 成员访问 Owner 接口得到 403；Owner 访问成员的 `/admin/me/plans`、`/admin/me/sales` 也得到 403。读写他人的套餐一律返回 404，不暴露是否存在。
 
-主要错误码：`marketplace_disabled`（404）、`seller_plan_limit`、`plan_not_on_sale`、`third_party_acknowledgement_required`、`seller_plan_suspended`、`plan_review_state`、`billing_plan_changed`、`official_discount_changed`（均为 409）、`self_purchase`（400）。
+主要错误码：`marketplace_disabled`（404）、`seller_plan_limit`、`plan_not_on_sale`、`third_party_acknowledgement_required`、`seller_plan_suspended`、`plan_review_state`、`billing_plan_changed`、`official_discount_changed`、`plan_sold_out`（均为 409）、`self_purchase`（400）。
 
 ## 审计
 

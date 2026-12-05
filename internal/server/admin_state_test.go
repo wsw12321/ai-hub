@@ -63,8 +63,16 @@ func TestAdminStateDTOFieldWhitelist(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertJSONKeys(t, document,
-		"api_keys", "browser_client_enabled", "devices", "external_identity", "login_methods", "marketplace", "passkeys", "projects", "promotions", "recent_verification_expires_at", "recently_verified", "user",
+		"api_keys", "browser_client_enabled", "devices", "external_identity", "login_methods", "marketplace", "passkeys", "projects", "promotions", "recent_verification_expires_at", "recent_verification_required", "recently_verified", "user",
 	)
+	// Only the Owner verifies again before sensitive writes.
+	if document["recent_verification_required"] != false {
+		t.Fatalf("member recent_verification_required = %#v, want false", document["recent_verification_required"])
+	}
+	owner := newAdminStateResponse(store.User{Role: store.UserRoleOwner}, nil, nil, nil, nil, store.LoginMethods{}, false, nil)
+	if !owner.RecentVerificationRequired {
+		t.Fatal("the Owner must verify again before sensitive writes")
+	}
 	// Promotions are filled in by the handler; unread promotions stay empty.
 	assertJSONKeys(t, document["promotions"].(map[string]any))
 	assertJSONKeys(t, document["login_methods"].(map[string]any), "passkey", "password", "oidc")

@@ -429,9 +429,16 @@ func (s *Server) beginIdentityLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session := sessionFrom(r.Context())
-	if !oidcRecent(session, time.Now()) {
-		s.rejectOIDC(w, r, oidcFlow{})
-		return
+	now := time.Now().UTC()
+	// The Owner links within five minutes of a verification; a member's
+	// signed-in session is enough and gets the same confirmation window.
+	verifiedUntil := now.Add(oidcVerificationAge)
+	if recentVerificationRequired(userFrom(r.Context())) {
+		if !oidcRecent(session, now) {
+			s.rejectOIDC(w, r, oidcFlow{})
+			return
+		}
+		verifiedUntil = session.RecentlyVerifiedAt.Add(oidcVerificationAge)
 	}
 	_, err := s.oidcRepository().GetExternalIdentity(r.Context(), session.UserID)
 	if err == nil {
@@ -442,7 +449,7 @@ func (s *Server) beginIdentityLink(w http.ResponseWriter, r *http.Request) {
 		internalError(s, w, r, "read external identity", err)
 		return
 	}
-	s.beginOIDC(w, r, oidcFlow{Kind: "link", UserID: session.UserID, SessionID: session.ID, VerifiedUntil: session.RecentlyVerifiedAt.Add(oidcVerificationAge)})
+	s.beginOIDC(w, r, oidcFlow{Kind: "link", UserID: session.UserID, SessionID: session.ID, VerifiedUntil: verifiedUntil})
 }
 func (s *Server) beginOIDC(w http.ResponseWriter, r *http.Request, flow oidcFlow) {
 	if err := s.cancelOIDCFlows(r); err != nil {
@@ -482,11 +489,18 @@ func oidcRecent(session store.Session, now time.Time) bool {
 func (s *Server) oidcOriginalSession(r *http.Request, flow oidcFlow) (store.User, bool) {
 	session, err := s.oidcCurrentSession(r)
 	now := time.Now().UTC()
-	if err != nil || session.ID != flow.SessionID || session.UserID != flow.UserID || !oidcRecent(session, now) || !flow.VerifiedUntil.After(now) {
+	if err != nil || session.ID != flow.SessionID || session.UserID != flow.UserID || !flow.VerifiedUntil.After(now) {
 		return store.User{}, false
 	}
 	user, err := s.oidcRepository().GetUser(r.Context(), flow.UserID)
-	return user, err == nil && user.Status == store.StatusActive
+	if err != nil || user.Status != store.StatusActive {
+		return store.User{}, false
+	}
+	// The role is read again: a member promoted mid-flow needs the Owner's verification.
+	if recentVerificationRequired(user) && !oidcRecent(session, now) {
+		return store.User{}, false
+	}
+	return user, true
 }
 func (s *Server) completeOIDC(w http.ResponseWriter, r *http.Request) {
 	if !s.oidcAvailable(w, r) {

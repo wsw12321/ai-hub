@@ -120,11 +120,28 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 	})
 }
 
+// recentVerificationRequired reports whether a sensitive write by user needs
+// an identity verification within ReauthMaxAge. Only the Owner does: a member
+// acts on a signed-in session. Any other role fails closed.
+func recentVerificationRequired(user store.User) bool {
+	return user.Role != store.UserRoleMember
+}
+
+// recentlyVerified reports whether the session verified its identity within
+// maxAge. A verification time in the future never counts.
+func recentlyVerified(session store.Session, now time.Time, maxAge time.Duration) bool {
+	return session.RecentlyVerifiedAt != nil && !session.RecentlyVerifiedAt.After(now) && now.Sub(*session.RecentlyVerifiedAt) < maxAge
+}
+
 func (s *Server) requireRecentVerification(next http.Handler) http.Handler {
 	return s.requireSession(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !recentVerificationRequired(userFrom(r.Context())) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		session := sessionFrom(r.Context())
 		now := time.Now().UTC()
-		if session.RecentlyVerifiedAt == nil || session.RecentlyVerifiedAt.After(now) || now.Sub(*session.RecentlyVerifiedAt) >= s.config.ReauthMaxAge {
+		if !recentlyVerified(session, now, s.config.ReauthMaxAge) {
 			httpx.WriteError(w, r, http.StatusForbidden, "authentication_error", "recent_identity_verification_required", "此操作需要在 5 分钟内再次验证身份")
 			return
 		}

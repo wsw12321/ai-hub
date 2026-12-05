@@ -157,7 +157,16 @@ func TestExternalIdentityAuthorizationPostgresIntegration(t *testing.T) {
 	for _, scenario := range []string{"no-verification", "expired-verification", "exact-expiry", "future-verification", "revoked-session", "idle-expired", "absolute-expired", "wrong-session", "disabled", "pending"} {
 		for _, operation := range []string{"link", "unlink"} {
 			t.Run(scenario+"/"+operation, func(t *testing.T) {
-				user := globalUsageIntegrationUser(t, ctx, s, scenario+"-"+operation, UserRoleMember)
+				// Only the Owner needs a recent verification; a member's is covered below.
+				role := UserRoleMember
+				if strings.HasSuffix(scenario, "verification") || scenario == "exact-expiry" {
+					role = UserRoleOwner
+					// One active Owner at a time: the previous scenario's steps down.
+					if _, err := s.DB().ExecContext(ctx, `UPDATE users SET role='member' WHERE role='owner'`); err != nil {
+						t.Fatal(err)
+					}
+				}
+				user := globalUsageIntegrationUser(t, ctx, s, scenario+"-"+operation, role)
 				session := externalIdentityTestLocalSession(t, ctx, s, user.ID, at)
 				if operation == "unlink" {
 					externalIdentityTestLink(t, ctx, s, user.ID, session.ID, user.ID, at)
@@ -217,6 +226,20 @@ func TestExternalIdentityAuthorizationPostgresIntegration(t *testing.T) {
 			})
 		}
 	}
+	t.Run("member links and unlinks on an active session without verification", func(t *testing.T) {
+		user := globalUsageIntegrationUser(t, ctx, s, "member-unverified", UserRoleMember)
+		session := externalIdentityTestLocalSession(t, ctx, s, user.ID, at)
+		if _, err := s.db.ExecContext(ctx, `UPDATE sessions SET recently_verified_at=NULL WHERE id=$1`, session.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.LinkExternalIdentity(ctx, LinkExternalIdentityParams{UserID: user.ID, SessionID: session.ID, Issuer: externalIdentityTestIssuer, Subject: user.ID, At: at}); err != nil {
+			t.Fatalf("member link without verification: %v", err)
+		}
+		// Unlink passes the session check and stops only at the last-login-method rule.
+		if _, err := s.UnlinkExternalIdentity(ctx, user.ID, session.ID, at); err == nil || errors.Is(err, ErrNotFound) {
+			t.Fatalf("member unlink without verification = %v, want the login-method rule", err)
+		}
+	})
 }
 
 func TestExternalIdentityConcurrencyPostgresIntegration(t *testing.T) {
@@ -322,7 +345,7 @@ func TestExternalIdentityConcurrencyPostgresIntegration(t *testing.T) {
 		}
 	})
 	t.Run("verification expires while waiting for a lock", func(t *testing.T) {
-		user := globalUsageIntegrationUser(t, ctx, s, "waiting-confirm", UserRoleMember)
+		user := globalUsageIntegrationUser(t, ctx, s, "waiting-confirm", UserRoleOwner)
 		local := externalIdentityTestLocalSession(t, ctx, s, user.ID, at)
 		var clock atomic.Int64
 		clock.Store(at.UnixNano())

@@ -40,7 +40,7 @@ API CORS。只有本地设置 `GATEWAY_DEV_INSECURE_HTTP=true` 时才接受 HTTP
 用户可以选择有效、关联设备正常且能取回完整值的 Key；没有可用 Key 时，
 弹窗默认创建“网页工作台”（90 天，继承账户模型权限），并选择最新的有效设备。
 没有设备则创建“网页工作台设备”。创建 Key 与接入都复用密码或 Passkey
-二次验证。创建结果不明时刷新列表供用户选择，不自动重复创建。
+二次验证（只有 Owner 需要，成员在登录状态下直接继续）。创建结果不明时刷新列表供用户选择，不自动重复创建。
 
 “在这台设备记住密钥”默认关闭，未勾选时 Key 仅保存在当前工作台页面内存，
 刷新后需要重新接入。勾选后按工作台设置保存于该浏览器的本地存储；备份始终
@@ -55,7 +55,7 @@ Gemini 提示当前仅支持文本。模型检查失败可以重试，且不重�
 
 | 接口 | 授权与结果 |
 | --- | --- |
-| `POST /admin/browser-handoffs` | 管理台同源、登录且最近二次验证；接收 `api_key_id`、`remember_key`，返回 `launch_url`、`expires_at`。 |
+| `POST /admin/browser-handoffs` | 管理台同源、登录（Owner 须最近二次验证）；接收 `api_key_id`、`remember_key`，返回 `launch_url`、`expires_at`。 |
 | `POST /browser-handoffs/exchange` | 仅固定工作台 Origin；接收 `code`，返回 `base_url`、`api_key`、`api_key_id`、`remember_key`、`protocol: "responses"`。 |
 
 跳转片段只有协议版本和连接码，不含 API Key。连接码使用 `cgb_v1_` 前缀与

@@ -1,5 +1,6 @@
-import {describe, expect, test} from 'bun:test';
-import { credentialMessage,accountIdentity, authorizationURL, callbackFields, importFields} from '../src/api';
+import {afterEach, describe, expect, test} from 'bun:test';
+import { APIError, api, credentialMessage,accountIdentity, authorizationURL, callbackFields, importFields, setVerifier} from '../src/api';
+import { fromBase64URL, toBase64URL } from '../src/verify';
 
 describe('Anthropic account credential boundary', () => {
   test('accepts only the exact HTTPS authorization host', () => {
@@ -42,4 +43,77 @@ test('credential messages distinguish a new account and reauthorization', () => 
   expect(credentialMessage(true)).toBe('该账号已存在，已重新授权。');
   expect(credentialMessage(true, true)).toBe('该账号已存在，凭据已更新。');
   expect(credentialMessage(undefined)).toBe('授权完成');
+});
+
+describe('recent identity verification', () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = realFetch; setVerifier(null); });
+  const refused = () => new Response(JSON.stringify({error: {code: 'recent_identity_verification_required', message: '此操作需要在 5 分钟内再次验证身份'}}), {status: 403});
+  function serve(responses: (() => Response)[]) {
+    const calls: {path: string; method: string; body?: string}[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({path: String(input), method: init?.method || 'GET', body: typeof init?.body === 'string' ? init.body : undefined});
+      const next = responses.shift();
+      if (!next) throw new Error('unexpected request');
+      return next();
+    }) as typeof fetch;
+    return calls;
+  }
+
+  test('a refused write asks for verification once and repeats the same request', async () => {
+    const calls = serve([refused, () => new Response('{}', {status: 200})]);
+    let asked = 0;
+    setVerifier(async () => { asked++; });
+    await api.status('codex', 'acct-1', true);
+    expect(asked).toBe(1);
+    expect(calls.map(call => call.method + ' ' + call.path)).toEqual(['PUT /admin/cpa/api/codex/accounts/acct-1/status', 'PUT /admin/cpa/api/codex/accounts/acct-1/status']);
+    expect(calls[0].body).toBe(calls[1].body);
+  });
+
+  test('a cancelled verification leaves the operation undone', async () => {
+    const calls = serve([refused]);
+    setVerifier(async () => { throw new Error('身份验证已取消，操作未执行。'); });
+    await expect(api.remove('codex', 'acct-1')).rejects.toThrow('身份验证已取消');
+    expect(calls.length).toBe(1);
+  });
+
+  test('concurrent refusals share one verification', async () => {
+    serve([refused, refused, () => new Response('{}'), () => new Response('{}')]);
+    let asked = 0;
+    let release = () => {};
+    setVerifier(() => { asked++; return new Promise<void>(resolve => { release = resolve; }); });
+    const first = api.refresh('codex', 'a');
+    const second = api.refresh('codex', 'b');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    release();
+    await Promise.all([first, second]);
+    expect(asked).toBe(1);
+  });
+
+  test('other refusals, a second refusal and reads are not retried', async () => {
+    serve([() => new Response(JSON.stringify({error: {code: 'owner_required', message: '仅 Owner 可执行此操作'}}), {status: 403})]);
+    let asked = 0;
+    setVerifier(async () => { asked++; });
+    await expect(api.refresh('codex', 'a')).rejects.toMatchObject({code: 'owner_required', status: 403});
+    serve([refused, refused]);
+    await expect(api.refresh('codex', 'a')).rejects.toBeInstanceOf(APIError);
+    expect(asked).toBe(1);
+    const reads = serve([refused]);
+    await expect(api.accounts('codex')).rejects.toMatchObject({code: 'recent_identity_verification_required'});
+    expect(reads.length).toBe(1);
+    expect(asked).toBe(1);
+  });
+
+  test('without a verifier the refusal is reported as before', async () => {
+    serve([refused]);
+    await expect(api.refresh('codex', 'a')).rejects.toThrow('5 分钟内再次验证身份');
+  });
+});
+
+test('Passkey buffers round-trip through base64url', () => {
+  const bytes = Uint8Array.from([0, 1, 250, 251, 252, 253, 254, 255]);
+  const encoded = toBase64URL(bytes.buffer);
+  expect(encoded).toBe('AAH6-_z9_v8');
+  expect([...fromBase64URL(encoded!)]).toEqual([...bytes]);
+  expect(toBase64URL(null)).toBeNull();
 });
