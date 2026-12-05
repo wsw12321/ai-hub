@@ -264,10 +264,15 @@ func (s *Store) querySellerPlans(ctx context.Context, where string, args ...any)
 	if err != nil {
 		return nil, err
 	}
+	purchases, err := s.planPurchaseStates(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
 	for i := range plans {
 		if summary, ok := providers[plans[i].ID]; ok {
 			plans[i].Providers = summary
 		}
+		plans[i].applyPurchaseState(purchases[plans[i].ID])
 	}
 	return plans, nil
 }
@@ -389,10 +394,17 @@ func (s *Store) MarketPlans(ctx context.Context, viewerUserID string) ([]MarketP
 	if err != nil {
 		return nil, err
 	}
+	// Buyers see a plan's limit and what is left, never how many were bought.
+	purchases, err := s.planPurchaseStates(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
 	for i := range plans {
 		if summary, ok := providers[plans[i].ID]; ok {
 			plans[i].Providers = summary
 		}
+		plans[i].applyPurchaseState(purchases[plans[i].ID])
+		plans[i].HidePurchasedCount()
 		if !plans[i].Platform {
 			for _, item := range plans[i].Providers {
 				plans[i].ThirdPartyAPI = plans[i].ThirdPartyAPI || item.ThirdParty > 0
@@ -429,6 +441,8 @@ type SellerPlanParams struct {
 	ModelIDs       []string
 	MinPeriodCount int
 	Active         bool
+	// PurchaseLimit is the plan's purchase limit; nil keeps the current one.
+	PurchaseLimit *int
 }
 
 func (p SellerPlanParams) plan() BillingPlan {
@@ -443,7 +457,7 @@ func (s *Store) CreateSellerPlan(ctx context.Context, params SellerPlanParams) (
 		params.MinPeriodCount = 1
 	}
 	params.PlanID, params.Version = "", 0
-	plan, err := s.writeBillingPlan(ctx, params.BillingWriteParams, params.plan(), true,
+	plan, err := s.writeBillingPlan(ctx, params.BillingWriteParams, params.plan(), params.PurchaseLimit, true,
 		&sellerPlanWrite{SellerUserID: params.ActorUserID, Description: params.Description})
 	if err != nil {
 		return SellerPlan{}, err
@@ -457,7 +471,7 @@ func (s *Store) UpdateSellerPlan(ctx context.Context, params SellerPlanParams) (
 	if !validUUIDText(params.PlanID) || params.Version < 1 {
 		return SellerPlan{}, fmt.Errorf("%w: plan and version are required", ErrInvalid)
 	}
-	plan, err := s.writeBillingPlan(ctx, params.BillingWriteParams, params.plan(), false,
+	plan, err := s.writeBillingPlan(ctx, params.BillingWriteParams, params.plan(), params.PurchaseLimit, false,
 		&sellerPlanWrite{SellerUserID: params.ActorUserID, Description: params.Description})
 	if err != nil {
 		return SellerPlan{}, err

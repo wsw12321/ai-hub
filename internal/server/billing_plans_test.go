@@ -78,6 +78,7 @@ func TestBillingPlanWriteRoutesEnforceBrowserSessionRecentVerificationAndOwner(t
 		{http.MethodPost, "/admin/billing/plans", true},
 		{http.MethodPut, "/admin/billing/plans/plan-1", true},
 		{http.MethodDelete, "/admin/billing/plans/plan-1", true},
+		{http.MethodPost, "/admin/billing/plans/plan-1/purchases/reset", true},
 		{http.MethodPost, "/admin/billing/channels", true},
 		{http.MethodPut, "/admin/billing/channels/" + planTestChannelID, true},
 		{http.MethodDelete, "/admin/billing/channels/" + planTestChannelID, true},

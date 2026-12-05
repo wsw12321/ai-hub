@@ -77,7 +77,7 @@ function dashboard(role = "member", sub = subscription) {
     return form;
   };
   const purchase = createForm("billing-purchase-form", ["quantity", "period_count", "amount_usd", "confirmed"], "billing-purchase-dialog");
-  const editor = createForm("billing-plan-form", ["name", "pricing_mode", "price_usd", "tier", "period_days", "allowance_usd", "min_period_count", "active", "reason", "channel_id"], "billing-plan-dialog");
+  const editor = createForm("billing-plan-form", ["name", "pricing_mode", "price_usd", "tier", "period_days", "allowance_usd", "min_period_count", "purchase_limit", "active", "reason", "channel_id"], "billing-plan-dialog");
   for (const tier of ["day", "week", "month"]) {
     const form = createForm(`billing-subscription-${tier}`, ["quota_usd", "period_count", "reason"]);
     form.className = "billing-subscription-form";
@@ -375,6 +375,7 @@ test("Owner creates inactive plans with default minimum and edits with a version
   const page = dashboard("owner");
   await page.run("openBillingPlanEditor()");
   assert.equal(page.editor.elements.min_period_count.value, "1");
+  assert.equal(page.editor.elements.purchase_limit.value, "0");
   assert.equal(page.editor.elements.active.value, "false");
   assert.equal(page.editor.elements.channel_id.value, "standard");
   Object.assign(page.editor.elements.name, {value: "新套餐"});
@@ -383,6 +384,7 @@ test("Owner creates inactive plans with default minimum and edits with a version
   await page.run("submitBillingPlan()");
   assert.equal(JSON.parse(page.writes[0].body).active, false);
   assert.equal(JSON.parse(page.writes[0].body).min_period_count, 1);
+  assert.equal(JSON.parse(page.writes[0].body).purchase_limit, 0);
   assert.equal(JSON.parse(page.writes[0].body).channel_id, "standard");
   assert.equal(page.writes[0].method, "POST");
   await page.run("openBillingPlanEditor(initialPlan)");
@@ -788,4 +790,61 @@ test("Owner discount form validates, previews, protects edits and retries with a
   // A member never renders or submits the Owner form.
   page.run("state.user.role = 'member'"); await submit();
   assert.equal(page.writes.length, 5);
+});
+
+test("buyers see what a limited plan has left and cannot buy more than that", async () => {
+  const page = dashboard("member");
+  page.run("Object.assign(initialPlan, {purchase_limit: 5, purchases_remaining: 2}); renderBillingPlans()");
+  assert.match(page.node("billing-plans").textContent, /限购 5 份 · 剩余 2 份/);
+  assert.doesNotMatch(page.node("billing-plans").textContent, /已购/);
+  assert.equal(page.controls("[data-billing-buy]").length, 1);
+  page.open();
+  assert.equal(page.node("billing-purchase-dialog").open, true);
+  assert.equal(page.purchase.elements.quantity.max, "2");
+  assert.match(page.node("billing-purchase-minimum").textContent, /剩余 2 份/);
+  page.purchase.elements.quantity.value = "3";
+  page.purchase.elements.period_count.value = "2";
+  page.confirm();
+  await assert.rejects(page.run("submitBillingPurchase()"), /剩余可购 2 份/);
+  assert.equal(page.writes.length, 0);
+  page.purchase.elements.quantity.value = "2";
+  await page.run("submitBillingPurchase()");
+  assert.equal(JSON.parse(page.writes[0].body).quantity, 2);
+});
+
+test("a sold-out plan offers no purchase but its subscriptions still renew", () => {
+  const page = dashboard("member");
+  page.run("Object.assign(initialPlan, {purchase_limit: 3, purchases_remaining: 0}); renderBillingPlans()");
+  assert.match(page.node("billing-plans").textContent, /已售罄/);
+  assert.equal(page.controls("[data-billing-buy]").length, 0);
+  page.open();
+  assert.notEqual(page.node("billing-purchase-dialog").open, true);
+  // A limited plan without a usable figure reads as sold out.
+  assert.equal(page.run('planSoldOut({purchase_limit: 3})'), true);
+  assert.equal(page.run('planSoldOut({purchase_limit: 0})'), false);
+  page.open("renewal");
+  assert.equal(page.node("billing-purchase-dialog").open, true);
+});
+
+test("the Owner sees the purchased count, sets a limit and resets the count", async () => {
+  const page = dashboard("owner");
+  page.run(`Object.assign(initialPlan, {purchase_limit: 5, purchased_count: 5, purchases_remaining: 0,
+    purchases_counted_since: "2099-01-01T00:00:00Z"}); renderBillingPlans()`);
+  assert.match(page.node("billing-plans").textContent, /已购 5 \/ 限购 5 份/);
+  assert.ok(page.controls("button").some((button) => button.text === "重置已购"));
+  await page.run("resetBillingPlanPurchases(initialPlan)");
+  assert.equal(page.confirmations.length, 1);
+  assert.deepEqual(page.writes[0], {url: "/admin/billing/plans/plan-one/purchases/reset", method: "POST", body: "{}"});
+  await page.run("openBillingPlanEditor(initialPlan)");
+  assert.equal(page.editor.elements.purchase_limit.value, "5");
+  page.editor.elements.reason.value = "调整限购";
+  for (const value of ["-1", "1.5", "1000001", ""]) {
+    page.editor.elements.purchase_limit.value = value;
+    await assert.rejects(page.run("submitBillingPlan()"), /限购数量/);
+  }
+  page.editor.elements.purchase_limit.value = "20";
+  await page.run("submitBillingPlan()");
+  const body = JSON.parse(page.writes.at(-1).body);
+  assert.equal(page.writes.at(-1).method, "PUT");
+  assert.equal(body.purchase_limit, 20);
 });

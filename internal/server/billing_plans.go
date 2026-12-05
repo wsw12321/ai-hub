@@ -52,6 +52,13 @@ func (s *Server) billingPlans(w http.ResponseWriter, r *http.Request) {
 	if plans == nil {
 		plans = []store.BillingPlan{}
 	}
+	// Members buy from this list: they see a plan's limit and what is left,
+	// not how many were bought.
+	if userFrom(r.Context()).Role != store.UserRoleOwner {
+		for i := range plans {
+			plans[i].HidePurchasedCount()
+		}
+	}
 	response := map[string]any{"plans": plans}
 	// The discount is optional: without it the dashboard shows list prices,
 	// and the store refuses a purchase confirmed at the wrong ratio.
@@ -96,6 +103,7 @@ type billingPlanInput struct {
 	MinPeriodCount *int
 	Active         *bool
 	Version        *int64
+	PurchaseLimit  *int
 }
 
 func (s *Server) decodeBillingPlan(w http.ResponseWriter, r *http.Request, updating bool) (billingPlanInput, bool) {
@@ -108,6 +116,7 @@ func (s *Server) decodeBillingPlan(w http.ResponseWriter, r *http.Request, updat
 		"amount_tiers": &rawTiers,
 		"period_days":  &input.PeriodDays, "model_ids": &input.ModelIDs,
 		"min_period_count": &input.MinPeriodCount, "active": &input.Active,
+		"purchase_limit": &input.PurchaseLimit,
 	}
 	if updating {
 		fields["version"] = &input.Version
@@ -116,6 +125,7 @@ func (s *Server) decodeBillingPlan(w http.ResponseWriter, r *http.Request, updat
 		return input, false
 	}
 	if validateBillingOperation(input.OperationID, input.Reason) != nil || !validBillingResourceID(input.ChannelID) ||
+		!validPlanPurchaseLimit(input.PurchaseLimit) ||
 		(input.MinPeriodCount != nil && (*input.MinPeriodCount < 1 || *input.MinPeriodCount > 99)) ||
 		(updating && (input.Version == nil || *input.Version < 1 || input.MinPeriodCount == nil || input.Active == nil)) {
 		s.billingInputError(w, r)
@@ -160,7 +170,7 @@ func (s *Server) createBillingPlan(w http.ResponseWriter, r *http.Request) {
 		BillingWriteParams: s.billingWriteParams(r, input.OperationID, input.Reason),
 		Name:               input.Name, PriceUSD: input.PriceUSD, Tier: input.Tier, AllowanceUSD: input.AllowanceUSD,
 		PeriodDays: input.PeriodDays, ModelIDs: input.ModelIDs, ChannelID: input.ChannelID, AmountTiers: input.AmountTiers,
-		MinPeriodCount: minPeriodCount, Active: active,
+		MinPeriodCount: minPeriodCount, Active: active, PurchaseLimit: input.PurchaseLimit,
 	})
 	if err != nil {
 		s.billingStoreError(w, r, "create billing plan", err)
@@ -179,7 +189,7 @@ func (s *Server) updateBillingPlan(w http.ResponseWriter, r *http.Request) {
 		PlanID:             r.PathValue("plan_id"), Version: *input.Version,
 		Name: input.Name, PriceUSD: input.PriceUSD, Tier: input.Tier, AllowanceUSD: input.AllowanceUSD,
 		PeriodDays: input.PeriodDays, ModelIDs: input.ModelIDs, ChannelID: input.ChannelID, AmountTiers: input.AmountTiers,
-		MinPeriodCount: *input.MinPeriodCount, Active: *input.Active,
+		MinPeriodCount: *input.MinPeriodCount, Active: *input.Active, PurchaseLimit: input.PurchaseLimit,
 	})
 	if err != nil {
 		s.billingStoreError(w, r, "update billing plan", err)
@@ -299,6 +309,7 @@ func (s *Server) purchaseBillingPlan(w http.ResponseWriter, r *http.Request) {
 		s.marketplacePlanError(w, r, "purchase billing plan", err)
 		return
 	}
+	result.Plan.HidePurchasedCount()
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -324,6 +335,7 @@ func (s *Server) renewBillingSubscription(w http.ResponseWriter, r *http.Request
 		s.marketplacePlanError(w, r, "renew billing subscription", err)
 		return
 	}
+	result.Plan.HidePurchasedCount()
 	writeJSON(w, http.StatusOK, result)
 }
 
