@@ -205,11 +205,12 @@ func TestBillingPlansPostgresHTTPIntegration(t *testing.T) {
 		"period_count": 2,
 	}
 	send(http.MethodPost, "/admin/billing/me/purchases", purchase, "", http.StatusUnauthorized)
-	send(http.MethodPost, "/admin/billing/me/purchases", purchase, newSession(member.ID, false), http.StatusForbidden)
+	// Only the Owner verifies again; a member buys on a signed-in session.
+	send(http.MethodPost, "/admin/billing/me/purchases", purchase, newSession(owner.ID, false), http.StatusForbidden)
 	purchase["user_id"] = owner.ID
 	send(http.MethodPost, "/admin/billing/me/purchases", purchase, memberToken, http.StatusBadRequest)
 	delete(purchase, "user_id")
-	response = send(http.MethodPost, "/admin/billing/me/purchases", purchase, memberToken, http.StatusOK)
+	response = send(http.MethodPost, "/admin/billing/me/purchases", purchase, newSession(member.ID, false), http.StatusOK)
 	var bought store.BillingPlanTransaction
 	if err := json.Unmarshal(response.Body.Bytes(), &bought); err != nil {
 		t.Fatal(err)

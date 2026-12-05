@@ -130,13 +130,15 @@ oidcRegisterForm.addEventListener("submit", (event) => { event.preventDefault();
   const status = result.status || result.result;
   if (status === "reauthenticated") {
     oidcFinished = true;
-    let section = "security";
+    let target = "/?verified=water5#security";
     try {
       const saved = JSON.parse(sessionStorage.getItem("cg_oidc_reauth_return") || "null");
       sessionStorage.removeItem("cg_oidc_reauth_return");
-      if (/^[a-z][a-z-]{0,40}$/.test(saved?.section || "")) section = saved.section;
+      // Only fixed same-site destinations: a dashboard section or the CPA panel.
+      if (saved?.page === "cpa") target = "/admin/cpa/?verified=water5";
+      else if (/^[a-z][a-z-]{0,40}$/.test(saved?.section || "")) target = `/?verified=water5#${saved.section}`;
     } catch (_) { /* Return to account security if storage is unavailable. */ }
-    location.replace(`/?verified=water5#${section}`);
+    location.replace(target);
     return;
   }
   try { sessionStorage.removeItem("cg_oidc_reauth_return"); } catch (_) { /* No authorization data is stored. */ }

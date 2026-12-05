@@ -130,7 +130,7 @@ func TestBrowserHandoffOwnershipAndRecentAuthPostgresIntegration(t *testing.T) {
 	f.s.config.APIKeyEncryptionKey = []byte(strings.Repeat("e", 32))
 	f.s.config.BrowserClientURL, _ = url.Parse("https://ai.example.test")
 	ctx := context.Background()
-	other, err := f.s.store.CreateUser(ctx, store.CreateUserParams{Username: "other-user", DisplayName: "Other", Role: store.UserRoleMember})
+	other, err := f.s.store.CreateUser(ctx, store.CreateUserParams{Username: "other-user", DisplayName: "Other"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,10 +168,23 @@ func TestBrowserHandoffOwnershipAndRecentAuthPostgresIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Only one Owner is active at a time: make the other user the Owner.
+	setRole := func(id, role string) {
+		t.Helper()
+		if _, err := f.s.store.DB().ExecContext(ctx, `UPDATE users SET role=$2 WHERE id=$1`, id, role); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setRole(f.owner.ID, store.UserRoleMember)
+	setRole(other.ID, store.UserRoleOwner)
 	response := f.send(t, "POST", "/admin/browser-handoffs", map[string]any{"api_key_id": key.ID}, token.Token, 403)
 	if !strings.Contains(response.Body.String(), "recent_identity_verification_required") {
-		t.Fatal("new session did not require reauthentication")
+		t.Fatal("new Owner session did not require reauthentication")
 	}
+	// Only the Owner verifies again: the same session of a member is enough.
+	setRole(other.ID, store.UserRoleMember)
+	setRole(f.owner.ID, store.UserRoleOwner)
+	f.send(t, "POST", "/admin/browser-handoffs", map[string]any{"api_key_id": key.ID}, token.Token, 201)
 	// An attacker cannot select a launch URL by sending extra fields.
 	raw, _ := json.Marshal(map[string]any{"api_key_id": key.ID, "launch_url": "https://evil.example"})
 	request := httptest.NewRequest("POST", "/admin/browser-handoffs", strings.NewReader(string(raw)))

@@ -125,3 +125,9 @@ footer { text-align: center; padding: 12px; letter-spacing: 1px; }
   .file-label input { margin: 8px 0 0; width: 100%; }
   .card-header { align-items: flex-start; }
 }
+.verify-dialog select { font: inherit; display: block; width: 100%; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin: 8px 0 14px; background: var(--soft); color: var(--ink); }
+.verify-dialog { width: min(440px, calc(100% - 32px)); border: 1px solid var(--border); border-radius: 18px; padding: 26px; background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
+.verify-dialog::backdrop { background: #0b1a1d99; }
+.verify-dialog form { border-top: 0; margin-top: 0; padding-top: 0; }
+.verify-dialog h2 { font-size: 19px; margin-bottom: 8px; }
+.verify-dialog .message { margin: 4px 0 12px; }

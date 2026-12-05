@@ -191,7 +191,8 @@ func TestProfileLegacyNameAndSessionAuthorizationPostgresIntegration(t *testing.
 	s := informationIntegrationStore(t, ctx)
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	s.now = func() time.Time { return at }
-	user, err := s.CreateUser(ctx, CreateUserParams{Username: "water5_" + strings.Repeat("a", 32), DisplayName: "Old"})
+	// Only the Owner renames with a recent verification; the member case follows.
+	user, err := s.CreateUser(ctx, CreateUserParams{Username: "water5_" + strings.Repeat("a", 32), DisplayName: "Old", Role: UserRoleOwner})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,9 +213,16 @@ func TestProfileLegacyNameAndSessionAuthorizationPostgresIntegration(t *testing.
 			t.Fatalf("verification %v allowed rename: %v", verified, err)
 		}
 	}
-	other, err := s.CreateUser(ctx, CreateUserParams{Username: "profile-other-session", DisplayName: "Other"})
+	other, err := s.CreateUser(ctx, CreateUserParams{Username: "profile-other-session", DisplayName: "Other", Role: UserRoleMember})
 	if err != nil {
 		t.Fatal(err)
+	}
+	memberSession := externalIdentityTestLocalSession(t, ctx, s, other.ID, at)
+	if _, err := s.db.ExecContext(ctx, `UPDATE sessions SET recently_verified_at=NULL WHERE id=$1`, memberSession.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.UpdateUserProfile(ctx, UpdateUserProfileParams{UserID: other.ID, SessionID: memberSession.ID, Username: profileString("member-renamed")}); err != nil || got.Username != "member-renamed" {
+		t.Fatalf("member rename on a signed-in session: %+v, %v", got, err)
 	}
 	params.SessionID = externalIdentityTestLocalSession(t, ctx, s, other.ID, at).ID
 	params.Username = nil
@@ -245,7 +253,7 @@ func TestProfileAuthorizationExpiresBeforeCommitPostgresIntegration(t *testing.T
 			defer cancel()
 			s := informationIntegrationStore(t, ctx)
 			at := time.Now().UTC().Truncate(time.Microsecond)
-			user, err := s.CreateUser(ctx, CreateUserParams{Username: "profile-before-delay", DisplayName: "Before delay"})
+			user, err := s.CreateUser(ctx, CreateUserParams{Username: "profile-before-delay", DisplayName: "Before delay", Role: UserRoleOwner})
 			if err != nil {
 				t.Fatal(err)
 			}

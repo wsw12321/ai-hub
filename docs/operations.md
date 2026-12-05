@@ -512,8 +512,8 @@ OAuth 卷不属于备份。灾备恢复、卷损坏或 refresh token 失效后�
 URL fragment，不能作为 query string。
 
 Owner 完成 Passkey 注册后，邀请、恢复、API Key 创建、查看、启停、删除和其他
-敏感操作都在 HTTPS 管理界面完成并要求近期二次验证。新创建的 API Key 可在再次
-验证后查看；迁移前 Key 因没有密文会明确显示不可查看。不要截图、记录或通过聊天系统转发
+敏感操作都在 HTTPS 管理界面完成，Owner 的操作要求近期二次验证（成员只需登录状态）。
+新创建的 API Key 可再次查看；迁移前 Key 因没有密文会明确显示不可查看。不要截图、记录或通过聊天系统转发
 API Key、恢复码、邀请 fragment 或 Passkey challenge。
 
 Owner 在“邀请管理”创建注册邀请码，或从群组详情创建仅供已有账号入群的邀请。

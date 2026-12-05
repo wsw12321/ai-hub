@@ -159,9 +159,17 @@ test("reauthentication consumes navigation metadata and returns to the original 
   assert.equal(ui.calls.length, 1, "successful return must not cancel its verification");
 });
 
+test("reauthentication started on the CPA panel returns to the panel", async () => {
+  const pending = deferred(); const ui = setup(callback, () => pending.promise);
+  ui.storage.set("cg_oidc_reauth_return", JSON.stringify({page: "cpa"}));
+  pending.resolve({result: "reauthenticated"}); await settle();
+  assert.deepEqual(ui.navigation, ["/admin/cpa/?verified=water5"]);
+  assert.equal(ui.storage.size, 0);
+});
+
 test("untrusted return metadata cannot redirect away from the gateway", async () => {
   const pending = deferred(); const ui = setup(callback, () => pending.promise);
-  ui.storage.set("cg_oidc_reauth_return", JSON.stringify({section: "//evil.test/path"}));
+  ui.storage.set("cg_oidc_reauth_return", JSON.stringify({section: "//evil.test/path", page: "//evil.test/cpa"}));
   pending.resolve({result: "reauthenticated"}); await settle();
   assert.deepEqual(ui.navigation, ["/?verified=water5#security"]);
 });

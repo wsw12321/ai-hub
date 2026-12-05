@@ -2,8 +2,86 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Button } from '../upstream/Button';
 import { Card } from '../upstream/Card';
-import { credentialMessage, accountIdentity, api, callbackFields, importFields, type Account, type EgressServer, type OAuth, type Provider, type QuotaSnapshot } from './api';
+import { credentialMessage, accountIdentity, api, callbackFields, importFields, setVerifier, type Account, type EgressServer, type OAuth, type Provider, type QuotaSnapshot } from './api';
+import { availableMethods, beginOIDCVerification, takeVerifiedReturn, verifyPasskey, verifyPassword, type LoginMethods, type VerifyMethod } from './verify';
 import './panel.css';
+
+type PendingVerification = { resolve: () => void; reject: (error: Error) => void };
+
+const verifyMethodNames: Record<VerifyMethod, string> = { passkey: 'Passkey', password: '密码', oidc: '吾水阁账号' };
+
+// VerifyDialog opens as soon as the Gateway refuses a credential operation for
+// want of a recent verification. Success resumes that operation; cancelling
+// leaves it undone.
+function VerifyDialog({ pending, onDone }: { pending: PendingVerification; onDone: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const settled = useRef(false);
+  const [methods, setMethods] = useState<LoginMethods | null>(null);
+  const [method, setMethod] = useState<VerifyMethod>('passkey');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  function finish(error?: Error) {
+    if (settled.current) return;
+    settled.current = true;
+    if (error) pending.reject(error); else pending.resolve();
+    onDone();
+  }
+
+  useEffect(() => {
+    const node = dialog.current;
+    if (node && !node.open) node.showModal();
+    let active = true;
+    availableMethods().then(result => {
+      if (!active) return;
+      setMethods(result);
+      const first = (Object.keys(verifyMethodNames) as VerifyMethod[]).find(name => result[name]);
+      if (first) setMethod(first); else setError('账号没有当前可用的验证方式，请返回控制台设置密码或 Passkey。');
+    }).catch(failure => { if (active) setError(failure instanceof Error ? failure.message : '无法读取验证方式'); });
+    return () => { active = false; if (node?.open) node.close(); };
+  }, []);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || !methods?.[method]) return;
+    setBusy(true); setError('');
+    try {
+      if (method === 'oidc') {
+        const target = await beginOIDCVerification();
+        finish(new Error('正在前往吾水阁账号验证，返回后请重新执行刚才的操作。'));
+        location.assign(target);
+        return;
+      }
+      if (method === 'password') await verifyPassword(password); else await verifyPasskey();
+      setPassword('');
+      finish();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : '身份验证未完成');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const choices = (Object.keys(verifyMethodNames) as VerifyMethod[]).filter(name => methods?.[name]);
+  return <dialog ref={dialog} className="verify-dialog" aria-labelledby="verify-title" onCancel={event => { event.preventDefault(); if (!busy) finish(new Error('身份验证已取消，操作未执行。')); }}>
+    <form onSubmit={submit} aria-busy={busy}>
+      <h2 id="verify-title">再次验证身份</h2>
+      <p>凭据操作需要 5 分钟内的身份验证。验证成功后将自动继续刚才的操作。</p>
+      {choices.length > 1 && <><label htmlFor="verify-method">验证方式</label><select id="verify-method" value={method} disabled={busy} onChange={event => { setMethod(event.target.value as VerifyMethod); setError(''); }}>
+        {choices.map(name => <option key={name} value={name}>{verifyMethodNames[name]}</option>)}
+      </select></>}
+      {choices.length === 1 && <p>验证方式：{verifyMethodNames[choices[0]]}</p>}
+      {method === 'password' && methods?.password && <><label htmlFor="verify-password">当前密码</label><input id="verify-password" type="password" autoComplete="current-password" required value={password} disabled={busy} onChange={event => setPassword(event.target.value)} autoFocus/></>}
+      {method === 'oidc' && methods?.oidc && <p className="hint">将前往吾水阁账号完成验证。返回本页后请重新执行刚才的操作。</p>}
+      <div role="alert" className="message">{error}</div>
+      <div className="actions">
+        <Button type="submit" disabled={busy || !methods?.[method]}>{busy ? '验证中…' : '验证并继续'}</Button>
+        <Button type="button" variant="secondary" disabled={busy} onClick={() => finish(new Error('身份验证已取消，操作未执行。'))}>取消</Button>
+      </div>
+    </form>
+  </dialog>;
+}
 
 function SupplierForm({provider, id = '', egressID, disabled, onSaved, onError}: {
   provider: Provider; id?: string; egressID?: string; disabled: boolean; onSaved: () => Promise<void>; onError: (message: string) => void;
@@ -60,6 +138,7 @@ function App() {
   const [egressReady, setEgressReady] = useState(false);
   const [suppliersEnabled, setSuppliersEnabled] = useState(false);
   const [rotateID, setRotateID] = useState('');
+  const [verification, setVerification] = useState<PendingVerification | null>(null);
   const selectedEgress = egressID === '__preserve__' ? undefined : egressID;
   const providerName = {codex: 'Codex', antigravity: 'Antigravity', anthropic: 'Claude'}[provider];
 
@@ -94,6 +173,12 @@ function App() {
   }, [provider]);
 
   useEffect(() => {
+    setVerifier(() => new Promise<void>((resolve, reject) => setVerification({ resolve, reject })));
+    if (takeVerifiedReturn()) setMessage('吾水阁账号验证成功，请重新执行刚才的操作。');
+    return () => setVerifier(null);
+  }, []);
+
+  useEffect(() => {
     if (!oauth) return;
     let active = true;
     const id = setInterval(() => {
@@ -110,7 +195,7 @@ function App() {
   return <main>
     <header className="page-header"><div><p className="eyebrow">百川阁 · 站点管理</p><h1>CPA 账号管理</h1><p>维护授权、凭据与供应商额度。</p></div><a href="/">返回控制台 ↗</a></header>
     <nav aria-label="供应商"><Button disabled={busy} variant={provider === 'codex' ? 'primary' : 'secondary'} onClick={() => setProvider('codex')}>Codex</Button><Button disabled={busy} variant={provider === 'antigravity' ? 'primary' : 'secondary'} onClick={() => setProvider('antigravity')}>Antigravity</Button><Button disabled={busy} variant={provider === 'anthropic' ? 'primary' : 'secondary'} onClick={() => setProvider('anthropic')}>Claude 账号</Button></nav>
-    <p className="notice">凭据操作需要近期身份验证。若提示验证过期，请返回控制台验证后重试。账号共享、权重、权限和计费在百川阁控制台管理。</p>
+    <p className="notice">凭据操作需要 5 分钟内的身份验证；验证过期时会自动弹出验证窗口，验证后继续执行。账号共享、权重、权限和计费在百川阁控制台管理。</p>
     <div role="status" aria-live="polite" className="message">{message}</div>
     <Card title={`${providerName} 授权`}>
       <label htmlFor="egress">新增凭据使用的出口</label><select id="egress" disabled={busy || !!oauth || !egressReady} value={egressID} onChange={event => setEgressID(event.target.value)}>
@@ -164,6 +249,7 @@ function App() {
       })}</ul><p className="hint">刷新只读取 CPA 最新观测快照；没有新的上游响应时观测时间不会改变。</p></> : <>{!quota.quota.length && <p>未知：尚无额度观测数据。</p>}<ul>{quota.quota.map((item, index) => <li key={`${item.model}-${index}`}>{item.model}：剩余 {typeof item.remaining_fraction === 'number' ? `${(item.remaining_fraction * 100).toFixed(1)}%` : '未知'} · 重置 {item.reset_time || '未知'}</li>)}</ul></>}
     </Card>}
     <footer>百川阁 · 账号管理</footer>
+    {verification && <VerifyDialog pending={verification} onDone={() => setVerification(null)}/>}
   </main>;
 }
 

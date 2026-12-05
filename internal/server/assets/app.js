@@ -1726,8 +1726,8 @@ async function loginOIDC() {
 
 async function beginIdentityLink() {
   const current = identityLinkCurrent();
-  // Always obtain explicit local proof before leaving this site.
-  await reauthenticate(current);
+  // The Owner always gives explicit local proof before leaving this site.
+  if (recentVerificationRequired()) await reauthenticate(current);
   const result = await api("/admin/identity-link/begin", {method: "POST", body: "{}"}, current);
   requireCurrentRequest(current);
   location.assign(result.authorization_url);
@@ -1909,7 +1909,14 @@ async function submitReauthentication(event) {
   resolve?.();
 }
 
+// Only the Owner verifies again before a sensitive write; the server says so
+// per user. A missing flag keeps asking, and the server checks every write.
+function recentVerificationRequired() {
+  return state?.recent_verification_required !== false;
+}
+
 function verificationIsRecent() {
+  if (!recentVerificationRequired()) return true;
   if (!state?.recently_verified) return false;
   const expires = state.recent_verification_expires_at;
   return !expires || new Date(expires).getTime() > Date.now();
@@ -1924,7 +1931,7 @@ async function sensitiveAction(operation, current = null) {
   } catch (error) {
     requireCurrentRequest(current);
     if (error.code !== "recent_identity_verification_required") throw error;
-    if (state) state.recently_verified = false;
+    if (state) { state.recently_verified = false; state.recent_verification_required = true; }
     await reauthenticate(current);
     requireCurrentRequest(current);
     return operation();

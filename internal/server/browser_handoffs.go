@@ -147,12 +147,12 @@ func (s *Server) browserHandoffKey(ctx context.Context, entry browserHandoff, no
 		!session.IdleExpiresAt.After(now) || !session.AbsoluteExpiresAt.After(now) {
 		return "", errBrowserHandoffInvalid
 	}
-	if requireRecent && (session.RecentlyVerifiedAt == nil || session.RecentlyVerifiedAt.After(now) ||
-		now.Sub(*session.RecentlyVerifiedAt) >= s.config.ReauthMaxAge) {
-		return "", errBrowserHandoffInvalid
-	}
 	user, err := repo.GetUser(ctx, entry.UserID)
 	if err != nil || user.ID != entry.UserID || user.Status != store.StatusActive {
+		return "", errBrowserHandoffInvalid
+	}
+	// Only the Owner needs a recent verification; see recentVerificationRequired.
+	if requireRecent && recentVerificationRequired(user) && !recentlyVerified(session, now, s.config.ReauthMaxAge) {
 		return "", errBrowserHandoffInvalid
 	}
 	key, err := repo.GetAPIKey(ctx, entry.UserID, entry.APIKeyID)

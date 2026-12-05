@@ -78,17 +78,17 @@ Owner 可据此联系卖家或下架套餐、人工处理买家余额。见[运�
 |---|---|---|
 | `GET /admin/market/plans` | 在售套餐（平台与成员） | 已登录 |
 | `GET /admin/me/plans` | 我的套餐、范围与可选账号 | 成员 |
-| `POST /admin/me/plans` | 发布（草稿） | 成员，近期验证 |
-| `PUT /admin/me/plans/{id}` | 修改（含 `version`） | 成员，近期验证 |
-| `DELETE /admin/me/plans/{id}` | 删除（`operation_id`、`version`） | 成员，近期验证 |
-| `PUT /admin/me/plans/{id}/provider-scope` | 供应商范围 | 成员，近期验证 |
-| `POST /admin/me/plans/{id}/submit` | 提交审核（`version`） | 成员，近期验证 |
-| `PUT /admin/me/plans/{id}/listing` | 上架或下架（`operation_id`、`version`、`active`） | 成员，近期验证 |
+| `POST /admin/me/plans` | 发布（草稿） | 成员（登录即可） |
+| `PUT /admin/me/plans/{id}` | 修改（含 `version`） | 成员（登录即可） |
+| `DELETE /admin/me/plans/{id}` | 删除（`operation_id`、`version`） | 成员（登录即可） |
+| `PUT /admin/me/plans/{id}/provider-scope` | 供应商范围 | 成员（登录即可） |
+| `POST /admin/me/plans/{id}/submit` | 提交审核（`version`） | 成员（登录即可） |
+| `PUT /admin/me/plans/{id}/listing` | 上架或下架（`operation_id`、`version`、`active`） | 成员（登录即可） |
 | `GET /admin/me/plans/{id}/usage` | 套餐用量（按账号） | 成员 |
 | `GET /admin/me/sales?limit=&offset=` | 销售收入（买家匿名） | 成员 |
-| `POST /admin/billing/me/purchases` | 购买，可带 `acknowledge_third_party`、`discount_ratio`（平台套餐的官方折扣，成员套餐忽略） | 已登录，近期验证 |
-| `POST /admin/billing/me/subscriptions/{id}/renewals` | 续费，可带 `acknowledge_third_party`、`discount_ratio`（同上） | 已登录，近期验证 |
-| `PUT /admin/billing/me/subscriptions/{id}/third-party-consent` | `{"acknowledged": bool}`，确认或撤回卖家 API Key 供应商（只接受本人的成员套餐订阅） | 已登录，近期验证 |
+| `POST /admin/billing/me/purchases` | 购买，可带 `acknowledge_third_party`、`discount_ratio`（平台套餐的官方折扣，成员套餐忽略） | 已登录（Owner 须近期验证） |
+| `POST /admin/billing/me/subscriptions/{id}/renewals` | 续费，可带 `acknowledge_third_party`、`discount_ratio`（同上） | 已登录（Owner 须近期验证） |
+| `PUT /admin/billing/me/subscriptions/{id}/third-party-consent` | `{"acknowledged": bool}`，确认或撤回卖家 API Key 供应商（只接受本人的成员套餐订阅） | 已登录（Owner 须近期验证） |
 | `GET /admin/market/reviews` | 待审核与全部成员套餐 | Owner |
 | `POST /admin/market/reviews/{id}` | `{"decision": "approve"|"reject", "note", "version"}` | Owner，近期验证 |
 | `PUT /admin/market/plans/{id}/suspend` | `{"suspended": bool, "reason"}` | Owner，近期验证 |
