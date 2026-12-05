@@ -178,6 +178,7 @@ Current migrations:
 - `internal/store/migrations/0059_billing_channels.sql` seeds the default billing channel with all three model families enabled at `1.0×` and binds existing official plans to it. Member plans retain a null channel. Existing reservations start with an empty channel snapshot and settle at their original rate.
 - `internal/store/migrations/0060_custom_plan_amounts.sql` adds amount thresholds and allowance multipliers to platform plans. Marketplace sales record the purchased quantity, with historical sales counting as one subscription each. Reservations can track each purchased period separately when multiple subscriptions share a forwarding candidate.
 - `internal/store/migrations/0061_official_discount.sql` adds the singleton `official_discount_settings` row (disabled, ratio `1`, revision 1). The Owner's ratio (`0 < ratio ≤ 1`, at most six decimals) discounts only official plan purchases and renewals while enabled and below 1; member plans and historical ledger rows are unchanged. It also allows the global `official_discount` billing operation and ledger entry type.
+- `internal/store/migrations/0062_seller_buyer_names.sql` adds `marketplace_settings.sellers_see_buyer_names` (default `false`). While the Owner turns it on, sellers see the display names of the buyers of their own plans in their sales and sold subscriptions; otherwise they see only the per-seller buyer number.
 
 Run migrations through `store.Migrate`; do not execute copied, out-of-band SQL.
 The runner verifies the SHA-256 checksum of every migration that has already

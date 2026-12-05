@@ -494,6 +494,47 @@ func TestFundingRule5PostgresIntegration(t *testing.T) {
 		if got := balance(u); got != "10.000000000000" {
 			t.Fatalf("buyer cash = %s", got)
 		}
+		// The seller sees the sold subscription as the buyer does, with its
+		// usage by model and account. Its only period is used up, so it is
+		// archived. The buyer is named only while the Owner allows it.
+		sold, err := s.SellerSubscriptions(ctx, seller.ID)
+		if err != nil || len(sold.Subscriptions) != 1 || sold.BuyerNamesVisible || sold.Truncated {
+			t.Fatalf("seller subscriptions = %+v, %v", sold, err)
+		}
+		item := sold.Subscriptions[0]
+		if item.ID != subscription.ID || item.PlanID != plan.ID || item.BuyerName != "" || item.BuyerNumber < 1 ||
+			item.Status != SellerSubscriptionExhausted || !item.Archived || item.RemainingUSD != "0.000000000000" ||
+			item.ConsumedUSD != "3.000000000000" || item.Requests != 1 || item.PeriodCount != 1 ||
+			len(item.Models) != 1 || item.Models[0].Key != "billing-priced-model" || item.Models[0].ChargedUSD != "3.000000000000" ||
+			len(item.Accounts) != 1 || item.Accounts[0].Key != first || item.Accounts[0].Provider != UpstreamProviderCodex {
+			t.Fatalf("sold subscription = %+v", item)
+		}
+		if other, err := s.SellerSubscriptions(ctx, u.ID); err != nil || len(other.Subscriptions) != 0 {
+			t.Fatalf("buyer as seller = %+v, %v", other, err)
+		}
+		var names bool
+		if err := s.db.QueryRowContext(ctx, `SELECT sellers_see_buyer_names FROM marketplace_settings WHERE singleton`).Scan(&names); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.ExecContext(ctx, `UPDATE marketplace_settings SET sellers_see_buyer_names=true WHERE singleton`); err != nil {
+			t.Fatal(err)
+		}
+		named, namedErr := s.SellerSubscriptions(ctx, seller.ID)
+		namedSales, salesErr := s.SellerSales(ctx, seller.ID, 50, 0)
+		if _, err := s.db.ExecContext(ctx, `UPDATE marketplace_settings SET sellers_see_buyer_names=$1 WHERE singleton`, names); err != nil {
+			t.Fatal(err)
+		}
+		wantName := u.DisplayName
+		if wantName == "" {
+			wantName = u.Username
+		}
+		if namedErr != nil || !named.BuyerNamesVisible || named.Subscriptions[0].BuyerName != wantName {
+			t.Fatalf("named seller subscriptions = %+v, %v", named, namedErr)
+		}
+		if salesErr != nil || !namedSales.BuyerNamesVisible || len(namedSales.Sales) == 0 ||
+			namedSales.Sales[0].BuyerName != wantName || namedSales.Sales[0].BuyerUserID != "" {
+			t.Fatalf("named seller sales = %+v, %v", namedSales, salesErr)
+		}
 		buyerScopes, err := s.SubscriptionProviderScopes(ctx, u.ID)
 		if err != nil || !buyerScopes[subscription.ID].Restricted || !buyerScopes[subscription.ID].Seller ||
 			buyerScopes[subscription.ID].AccountCounts[UpstreamProviderCodex] != 1 {

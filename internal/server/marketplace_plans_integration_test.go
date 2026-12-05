@@ -30,7 +30,7 @@ func TestMarketplacePlansHTTPPostgresIntegration(t *testing.T) {
 	}
 
 	// Marketplace off: none of the routes exist.
-	for _, path := range []string{"/admin/market/plans", "/admin/me/plans", "/admin/me/sales"} {
+	for _, path := range []string{"/admin/market/plans", "/admin/me/plans", "/admin/me/sales", "/admin/me/sold-subscriptions"} {
 		f.send(t, "GET", path, nil, aliceCookie, 404)
 	}
 	f.send(t, "POST", "/admin/me/plans", planBody("2", true), aliceCookie, 404)
@@ -40,7 +40,7 @@ func TestMarketplacePlansHTTPPostgresIntegration(t *testing.T) {
 	f.s.config.EgressControlKey = strings.Repeat("k", 32)
 	settings := invitationResponse(t, f.send(t, "GET", "/admin/market/settings", nil, f.cookie, 200))
 	invitationResponse(t, f.send(t, "PUT", "/admin/market/settings", map[string]any{"enabled": true, "commission_rate": "0.2",
-		"max_accounts_per_user": 4, "max_plans_per_user": 2, "allow_member_suppliers": false, "max_egress_servers_per_user": 1,
+		"max_accounts_per_user": 4, "max_plans_per_user": 2, "allow_member_suppliers": false, "sellers_see_buyer_names": false, "max_egress_servers_per_user": 1,
 		"revision": settings["revision"]}, f.cookie, 200))
 
 	// A member publishes a draft; the Owner's plans live elsewhere.
@@ -146,6 +146,53 @@ func TestMarketplacePlansHTTPPostgresIntegration(t *testing.T) {
 		t.Fatalf("usage %v", usage)
 	}
 	f.send(t, "GET", "/admin/me/plans/"+planID+"/usage", nil, bobCookie, 404)
+
+	// Sold subscriptions: the seller sees Bob's subscription as Bob does,
+	// as a buyer number until the Owner allows names. Bob's ID never shows.
+	soldResponse := f.send(t, "GET", "/admin/me/sold-subscriptions", nil, aliceCookie, 200)
+	if strings.Contains(soldResponse.Body.String(), bob.ID) || strings.Contains(soldResponse.Body.String(), "market-bob") {
+		t.Fatalf("sold subscriptions reveal the buyer: %s", soldResponse.Body)
+	}
+	sold := invitationResponse(t, soldResponse)
+	soldItems := sold["subscriptions"].([]any)
+	if len(soldItems) != 1 || sold["buyer_names_visible"] != false {
+		t.Fatalf("sold subscriptions %v", sold)
+	}
+	if item := soldItems[0].(map[string]any); item["plan_id"] != planID || item["buyer_number"] != float64(1) ||
+		item["status"] != "active" || item["archived"] != false || item["remaining_usd"] != "10.000000000000" || item["consumed_usd"] != "0.000000000000" {
+		t.Fatalf("sold subscription %v", item)
+	}
+	if bobSold := invitationResponse(t, f.send(t, "GET", "/admin/me/sold-subscriptions", nil, bobCookie, 200)); len(bobSold["subscriptions"].([]any)) != 0 {
+		t.Fatalf("buyer sees sold subscriptions %v", bobSold)
+	}
+	f.send(t, "GET", "/admin/me/sold-subscriptions?limit=1", nil, aliceCookie, 400)
+	f.send(t, "GET", "/admin/me/sold-subscriptions", nil, f.cookie, 403)
+	named := invitationResponse(t, f.send(t, "GET", "/admin/market/settings", nil, f.cookie, 200))
+	invitationResponse(t, f.send(t, "PUT", "/admin/market/settings", map[string]any{"enabled": true, "commission_rate": "0.2",
+		"max_accounts_per_user": 4, "max_plans_per_user": 2, "allow_member_suppliers": false, "max_egress_servers_per_user": 1,
+		"sellers_see_buyer_names": true, "revision": named["revision"]}, f.cookie, 200))
+	namedResponse := f.send(t, "GET", "/admin/me/sold-subscriptions", nil, aliceCookie, 200)
+	namedSales := f.send(t, "GET", "/admin/me/sales", nil, aliceCookie, 200)
+	if strings.Contains(namedResponse.Body.String(), bob.ID) || strings.Contains(namedSales.Body.String(), bob.ID) {
+		t.Fatalf("named views reveal the buyer ID: %s / %s", namedResponse.Body, namedSales.Body)
+	}
+	bobName := bob.DisplayName
+	if bobName == "" {
+		bobName = bob.Username
+	}
+	namedSold := invitationResponse(t, namedResponse)
+	namedSale := invitationResponse(t, namedSales)
+	if namedSold["buyer_names_visible"] != true || namedSold["subscriptions"].([]any)[0].(map[string]any)["buyer_name"] != bobName ||
+		namedSale["buyer_names_visible"] != true || namedSale["sales"].([]any)[0].(map[string]any)["buyer_name"] != bobName {
+		t.Fatalf("named views: %v / %v (want %q)", namedSold, namedSale, bobName)
+	}
+	if state := invitationResponse(t, f.send(t, "GET", "/admin/state", nil, bobCookie, 200)); state["marketplace"].(map[string]any)["sellers_see_buyer_names"] != true {
+		t.Fatalf("buyer state misses the buyer-name notice: %v", state["marketplace"])
+	}
+	named = invitationResponse(t, f.send(t, "GET", "/admin/market/settings", nil, f.cookie, 200))
+	invitationResponse(t, f.send(t, "PUT", "/admin/market/settings", map[string]any{"enabled": true, "commission_rate": "0.2",
+		"max_accounts_per_user": 4, "max_plans_per_user": 2, "allow_member_suppliers": false, "max_egress_servers_per_user": 1,
+		"sellers_see_buyer_names": false, "revision": named["revision"]}, f.cookie, 200))
 
 	// Provider scope: the seller's own plan only.
 	scopeBody := map[string]any{"mode": "all", "account_ids": []string{}, "revision": 0}

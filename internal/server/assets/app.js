@@ -6149,6 +6149,9 @@ function renderBillingPlans() {
       seller ? element("p", {className: "billing-plan-scope", text: marketPlanProviderText(plan)}) : null,
       seller && plan.third_party_api ? element("p", {className: "billing-purchase-warning", text: "含第三方 API 供应商：对方能看到经它处理的请求内容。"}) : null,
       seller && plan.own ? element("p", {className: "muted", text: "这是你发布的套餐，不能自己购买。"}) : null,
+      seller && !plan.own ? element("p", {className: "muted", text: state?.marketplace?.sellers_see_buyer_names
+        ? "卖家能看到你的名称，以及这个订阅的剩余额度、用过的模型、账号和消耗。"
+        : "卖家能看到这个订阅的剩余额度、用过的模型、账号和消耗，但只显示买家编号，看不到你的名称。"}) : null,
       !seller && billingPlanScopes ? element("p", {className: "billing-plan-scope", text: billingPlanScopeText(billingPlanScopes[plan.id])}) : null,
       element("small", {text: "每次购买或续费最多 99 期，续费累计不限 99 期。"}));
     const actions = element("div", {className: "actions"});
@@ -13668,12 +13671,14 @@ function applyWebAuthnSupport() {
 // ---- Seller plans and the marketplace (aggregation gateway stage 4) ----------
 // Members publish plans served by their own providers; the Owner reviews them,
 // takes them down and sets the marketplace's commission and limits. Sellers
-// see each buyer only as a number.
+// see each buyer as a number, and by display name only while the Owner allows
+// it; each sold subscription shows its balance, models, accounts and usage.
 
 const sellerPlanStatusNames = {draft: "草稿", pending: "待审核", approved: "已通过", rejected: "已驳回"};
 const marketSaleKinds = {purchase: "购买", renewal: "续费"};
 let mySellerPlans = null;
 let mySales = null;
+let mySoldSubscriptions = null;
 let mySellerPlansSequence = 0;
 let sellerPlanEdit = null;
 // Kept until the server answers, so a retry of an unconfirmed write reuses
@@ -13731,10 +13736,14 @@ function resetMySellerPlans() {
   mySellerPlansSequence++;
   mySellerPlans = null;
   mySales = null;
+  mySoldSubscriptions = null;
   sellerPlanEdit = null;
   sellerPlanOperation = null;
   byId("my-plans-list")?.replaceChildren();
   byId("my-sales-body")?.replaceChildren();
+  byId("my-sold-list")?.replaceChildren();
+  byId("my-sold-archive-list")?.replaceChildren();
+  byId("my-sold-archive")?.classList.add("hidden");
   byId("my-plan-usage")?.classList.add("hidden");
   mySellerPlansMessage();
 }
@@ -13743,14 +13752,17 @@ async function loadMySellerPlans() {
   if (!marketplaceMember()) return;
   const sequence = ++mySellerPlansSequence, identity = mySellerPlansCurrent();
   const current = () => identity() && sequence === mySellerPlansSequence;
-  const [plans, sales] = await Promise.all([api("/admin/me/plans", undefined, current), api("/admin/me/sales?limit=50", undefined, current)]);
+  const [plans, sales, sold] = await Promise.all([api("/admin/me/plans", undefined, current), api("/admin/me/sales?limit=50", undefined, current),
+    api("/admin/me/sold-subscriptions", undefined, current)]);
   if (!current()) return;
   if (!Array.isArray(plans?.plans) || !plans.scopes || typeof plans.scopes !== "object" || !Array.isArray(plans.candidates) ||
-    !Array.isArray(sales?.sales) || !sales.summary) throw new Error("我的套餐响应格式异常。");
+    !Array.isArray(sales?.sales) || !sales.summary || !Array.isArray(sold?.subscriptions)) throw new Error("我的套餐响应格式异常。");
   mySellerPlans = plans;
   mySales = sales;
+  mySoldSubscriptions = sold;
   renderMySellerPlans();
   renderMySales();
+  renderMySoldSubscriptions();
 }
 
 function sellerPlanAction(text, handler, className = "secondary") {
@@ -13802,10 +13814,84 @@ function renderMySales() {
   byId("my-sales-summary").textContent = marketSalesSummaryText(mySales.summary);
   body.replaceChildren(...(mySales.sales.length ? mySales.sales.map((sale) => element("tr", {},
     element("td", {text: formatDateTime(sale.created_at)}), element("td", {text: sale.plan_name}),
-    element("td", {text: `买家 #${sale.buyer_number}`}), element("td", {text: marketSaleKinds[sale.kind] || sale.kind}),
+    element("td", {text: sellerBuyerLabel(sale)}), element("td", {text: marketSaleKinds[sale.kind] || sale.kind}),
     element("td", {text: marketSaleTerm(sale)}), element("td", {text: formatUSD(sale.gross_usd)}),
     element("td", {text: `${formatUSD(sale.commission_usd)}（${formatCommissionRate(sale.commission_rate)}）`}),
     element("td", {text: formatUSD(sale.net_usd)}))) : [element("tr", {}, element("td", {text: "还没有成交记录。", attributes: {colspan: 8}}))]));
+}
+
+// sellerBuyerLabel names a buyer for the seller: the display name only when
+// the Owner allows it (the server omits it otherwise), always the number.
+function sellerBuyerLabel(item) {
+  const number = Number(item?.buyer_number) > 0 ? `买家 #${item.buyer_number}` : "买家";
+  return item?.buyer_name ? `${item.buyer_name}（${number}）` : number;
+}
+
+const soldSubscriptionStatus = {
+  active: {text: "使用中", kind: "active"},
+  period_exhausted: {text: "本期已用完", kind: "pending"},
+  exhausted: {text: "已用完", kind: "disabled"},
+  expired: {text: "已到期", kind: "disabled"},
+  disabled: {text: "已停用", kind: "disabled"},
+};
+
+function soldSubscriptionUsageTable(rows, kind) {
+  const accounts = kind === "accounts";
+  const head = element("tr", {}, ...[accounts ? "账号" : "模型", ...(accounts ? ["协议"] : []), "请求", "输入 Token", "输出 Token", "扣除额度"]
+    .map((text) => element("th", {text})));
+  const body = rows.length ? rows.map((row) => element("tr", {},
+    element("td", {text: row.label || row.key || (accounts ? "未归因" : "未知模型")}),
+    ...(accounts ? [element("td", {text: providerNames[row.provider] || row.provider || "—"})] : []),
+    element("td", {text: formatInteger(row.requests)}), element("td", {text: formatInteger(row.input_tokens)}),
+    element("td", {text: formatInteger(row.output_tokens)}), element("td", {text: formatUSD(row.charged_usd)})))
+    : [element("tr", {}, element("td", {text: "还没有请求。", attributes: {colspan: accounts ? 6 : 5}}))];
+  return element("div", {className: "table-wrap"}, element("table", {}, element("thead", {}, head), element("tbody", {}, ...body)));
+}
+
+// soldSubscriptionCard shows the seller the card the buyer sees, plus what
+// the subscription consumed and on which models and accounts.
+function soldSubscriptionCard(item) {
+  const status = soldSubscriptionStatus[item.status] || {text: "状态未知", kind: "disabled"};
+  const quota = Number(item.allowance_usd), remaining = Number(item.remaining_usd);
+  const live = !item.archived;
+  const ratio = live && Number.isFinite(quota) && quota > 0 && Number.isFinite(remaining)
+    ? Math.min(100, Math.max(0, remaining / quota * 100)) : null;
+  const count = Number(item.period_count);
+  const buyer = sellerBuyerLabel(item);
+  return element("article", {className: "subscription-card sold-subscription", dataset: {subscriptionId: item.id, status: item.status}},
+    element("header", {}, element("strong", {text: buyer}), element("span", {className: "status-badge", text: status.text, dataset: {status: status.kind}})),
+    element("small", {text: `套餐：${item.plan_name || item.name || "—"}`}),
+    element("small", {text: live ? "本周期剩余额度" : "最后一期剩余额度"}),
+    element("strong", {className: "subscription-remaining", text: formatUSD(item.remaining_usd)}),
+    element("small", {text: `每 ${billingPeriodDays(item)} 天 · 周期额度 ${formatUSD(item.allowance_usd)}${count > 0 ? ` · 第 ${formatInteger(item.current_period_number)} / ${formatInteger(count)} 期` : ""}`}),
+    ratio == null ? null : element("progress", {className: "subscription-progress", attributes: {value: ratio, max: 100, "aria-label": `${buyer}剩余额度比例`}}),
+    live ? element("small", {text: `本期结束：${formatDateTime(item.period_ends_at, "—")}`}) : null,
+    element("small", {text: `最终到期：${item.expires_at ? formatDateTime(item.expires_at) : count === 0 ? "无限期" : "—"}`}),
+    element("small", {className: "subscription-models", text: `适用模型：${billingModelText(billingModels(item)) || "无"}`}),
+    element("small", {text: `购买时间：${formatDateTime(item.created_at)}`}),
+    element("small", {className: "sold-subscription-consumed", text: `累计消耗 ${formatUSD(item.consumed_usd)} · ${formatInteger(item.requests)} 次请求`}),
+    element("details", {className: "subscription-period-details"}, element("summary", {text: "按模型"}), soldSubscriptionUsageTable(item.models || [], "models")),
+    element("details", {className: "subscription-period-details"}, element("summary", {text: "按账号"}), soldSubscriptionUsageTable(item.accounts || [], "accounts")));
+}
+
+function renderMySoldSubscriptions() {
+  const host = byId("my-sold-list");
+  if (!host || !mySoldSubscriptions) return;
+  const all = mySoldSubscriptions.subscriptions;
+  const live = all.filter((item) => !item.archived), archived = all.filter((item) => item.archived);
+  const visibility = byId("my-plans-buyer-visibility");
+  if (visibility) visibility.textContent = mySoldSubscriptions.buyer_names_visible
+    ? "Owner 已允许你看到买家名称。" : "你看不到买家身份，只看到买家编号。";
+  const consumed = all.reduce((sum, item) => sum + (Number(item.consumed_usd) || 0), 0);
+  byId("my-sold-summary").textContent = all.length
+    ? `使用中 ${formatInteger(live.length)} 个 · 已归档 ${formatInteger(archived.length)} 个 · 累计消耗约 ${formatUSD(consumed.toFixed(6))}${mySoldSubscriptions.truncated ? " · 只显示最近 500 个" : ""}`
+    : "还没有人购买你的套餐。";
+  host.replaceChildren(...(live.length ? live.map(soldSubscriptionCard) : [emptyState(all.length ? "没有使用中的订阅。" : "还没有已售订阅。")]));
+  const archive = byId("my-sold-archive");
+  archive?.classList.toggle("hidden", !archived.length);
+  const summary = byId("my-sold-archive-summary");
+  if (summary) summary.textContent = `归档（${formatInteger(archived.length)}）`;
+  byId("my-sold-archive-list")?.replaceChildren(...archived.map(soldSubscriptionCard));
 }
 
 function openSellerPlanEditor(plan = null) {
@@ -13979,6 +14065,7 @@ function renderMarketAdmin() {
     form.elements.max_plans_per_user.value = String(settings.max_plans_per_user ?? 0);
     form.elements.max_egress_servers_per_user.value = String(settings.max_egress_servers_per_user ?? 0);
     form.elements.allow_member_suppliers.checked = settings.allow_member_suppliers === true;
+    if (form.elements.sellers_see_buyer_names) form.elements.sellers_see_buyer_names.checked = settings.sellers_see_buyer_names === true;
   }
   byId("market-operations")?.classList.toggle("hidden", !settings.enabled);
   if (!settings.enabled) return;
@@ -14056,10 +14143,12 @@ function marketSettingsPayload(form, revision) {
   };
   const rate = String(form.elements.commission_rate.value || "").trim();
   if (!/^(0(\.\d{1,6})?|1(\.0{1,6})?)$/.test(rate)) throw new Error("抽成比例须为 0 到 1 之间、最多 6 位小数，例如 0.1 表示 10%。");
-  return {enabled: form.elements.enabled.checked === true, commission_rate: rate,
+  const payload = {enabled: form.elements.enabled.checked === true, commission_rate: rate,
     max_accounts_per_user: integer("max_accounts_per_user", 256), max_plans_per_user: integer("max_plans_per_user", 100),
     max_egress_servers_per_user: integer("max_egress_servers_per_user", 32),
-    allow_member_suppliers: form.elements.allow_member_suppliers.checked === true, revision};
+    allow_member_suppliers: form.elements.allow_member_suppliers.checked === true,
+    sellers_see_buyer_names: form.elements.sellers_see_buyer_names?.checked === true, revision};
+  return payload;
 }
 
 async function saveMarketSettings() {

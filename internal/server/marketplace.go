@@ -51,19 +51,19 @@ func (s *Server) setMarketplaceSettings(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteError(w, r, http.StatusBadRequest, "invalid_request_error", "invalid_marketplace_request", "商城设置请求必须为 JSON，且不能包含查询参数")
 		return
 	}
-	var enabled, allowSuppliers *bool
+	var enabled, allowSuppliers, buyerNames *bool
 	var rate *string
 	var maxAccounts, maxPlans, maxEgress *int
 	var revision *int64
 	if err := decodeExactJSONFields(r, marketplaceSettingsRequestBytes, map[string]any{
 		"enabled": &enabled, "commission_rate": &rate, "max_accounts_per_user": &maxAccounts,
 		"max_plans_per_user": &maxPlans, "allow_member_suppliers": &allowSuppliers,
-		"max_egress_servers_per_user": &maxEgress, "revision": &revision,
+		"max_egress_servers_per_user": &maxEgress, "sellers_see_buyer_names": &buyerNames, "revision": &revision,
 	}); err != nil {
 		badJSON(w, r, err)
 		return
 	}
-	if enabled == nil || allowSuppliers == nil || rate == nil || maxAccounts == nil || maxPlans == nil ||
+	if enabled == nil || allowSuppliers == nil || buyerNames == nil || rate == nil || maxAccounts == nil || maxPlans == nil ||
 		maxEgress == nil || revision == nil || *revision < 1 {
 		httpx.WriteError(w, r, http.StatusBadRequest, "invalid_request_error", "invalid_marketplace_settings", "请提供完整的商城设置和当前设置版本")
 		return
@@ -86,7 +86,7 @@ func (s *Server) setMarketplaceSettings(w http.ResponseWriter, r *http.Request) 
 	}
 	settings, err := repository.SetMarketplaceSettings(r.Context(), store.SetMarketplaceSettingsParams{
 		Enabled: *enabled, CommissionRate: *rate, MaxAccountsPerUser: *maxAccounts, MaxPlansPerUser: *maxPlans,
-		AllowMemberSuppliers: *allowSuppliers, MaxEgressServersPerUser: *maxEgress, ExpectedRevision: *revision, At: time.Now().UTC(),
+		AllowMemberSuppliers: *allowSuppliers, MaxEgressServersPerUser: *maxEgress, SellersSeeBuyerNames: *buyerNames, ExpectedRevision: *revision, At: time.Now().UTC(),
 		ActorUserID: userFrom(r.Context()).ID, ActorSessionID: sessionFrom(r.Context()).ID,
 		RequestID: httpx.RequestID(r.Context()), SourceIP: safeIP(r.Context()),
 	})

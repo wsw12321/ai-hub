@@ -645,7 +645,7 @@ func commissionAmounts(gross, rate string) (commission, net string, err error) {
 }
 
 // MarketplaceSale is one seller plan sale. BuyerUserID is never shown to the
-// seller, who sees BuyerNumber instead.
+// seller, who sees BuyerNumber, and BuyerName only while the Owner allows it.
 type MarketplaceSale struct {
 	ID             int64     `json:"id"`
 	Kind           string    `json:"kind"`
@@ -679,6 +679,8 @@ type MarketplaceSales struct {
 	Sales   []MarketplaceSale       `json:"sales"`
 	Summary MarketplaceSalesSummary `json:"summary"`
 	Total   int64                   `json:"total"`
+	// BuyerNamesVisible tells a seller whether buyer names are shown.
+	BuyerNamesVisible bool `json:"buyer_names_visible"`
 }
 
 // recordPlanSaleTx splits a seller plan sale inside the purchase or renewal
@@ -758,22 +760,40 @@ const marketplaceSaleJoins = ` FROM marketplace_sales m JOIN billing_plans p ON 
 	JOIN users su ON su.id = m.seller_user_id JOIN users bu ON bu.id = m.buyer_user_id`
 
 // SellerSales lists a seller's sales, newest first, with totals. The buyer is
-// only the per-seller buyer number.
+// the per-seller buyer number, plus the buyer's display name only while the
+// Owner lets sellers see buyer names. The buyer's ID never leaves the store.
 func (s *Store) SellerSales(ctx context.Context, sellerUserID string, limit, offset int) (MarketplaceSales, error) {
 	if !validUUIDText(sellerUserID) {
 		return MarketplaceSales{}, fmt.Errorf("%w: invalid seller", ErrInvalid)
 	}
+	names, err := s.sellersSeeBuyerNames(ctx)
+	if err != nil {
+		return MarketplaceSales{}, err
+	}
 	sales, err := s.marketplaceSales(ctx, `m.seller_user_id=$1`, []any{sellerUserID}, limit, offset)
 	for i := range sales.Sales {
 		sales.Sales[i].SellerUserID, sales.Sales[i].SellerName = "", ""
-		sales.Sales[i].BuyerUserID, sales.Sales[i].BuyerName = "", ""
+		sales.Sales[i].BuyerUserID = ""
+		if !names {
+			sales.Sales[i].BuyerName = ""
+		}
 	}
+	sales.BuyerNamesVisible = names
 	return sales, err
+}
+
+// sellersSeeBuyerNames reads the Owner's switch. A missing row reads as off.
+func (s *Store) sellersSeeBuyerNames(ctx context.Context) (bool, error) {
+	var names bool
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT sellers_see_buyer_names FROM marketplace_settings WHERE singleton), false)`).Scan(&names)
+	return names, mapDBError("read seller buyer name setting", err)
 }
 
 // AllMarketplaceSales lists every sale for the Owner, with buyers and sellers.
 func (s *Store) AllMarketplaceSales(ctx context.Context, limit, offset int) (MarketplaceSales, error) {
-	return s.marketplaceSales(ctx, `true`, nil, limit, offset)
+	sales, err := s.marketplaceSales(ctx, `true`, nil, limit, offset)
+	sales.BuyerNamesVisible = true
+	return sales, err
 }
 
 func (s *Store) marketplaceSales(ctx context.Context, where string, args []any, limit, offset int) (MarketplaceSales, error) {

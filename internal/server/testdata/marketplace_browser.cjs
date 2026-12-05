@@ -49,6 +49,24 @@ const sales = (owner) => ({total: 2, summary: {count: 2, buyers: 2, gross_usd: "
       commission_rate: "0.1", commission_usd: "0.600000000000", net_usd: "5.400000000000", created_at: "2026-11-23T10:00:00Z",
       ...(owner ? {seller_name: "Alice", buyer_name: "Dave"} : {})},
   ]});
+const soldUsage = (scale) => ({
+  models: [{key: "claude-sonnet-4-5", label: "claude-sonnet-4-5", requests: 96 * scale, input_tokens: 710000 * scale, output_tokens: 62000 * scale, charged_usd: `${(6.1 * scale).toFixed(12)}`},
+    {key: "claude-haiku-4-5", label: "claude-haiku-4-5", requests: 32 * scale, input_tokens: 230000 * scale, output_tokens: 19000 * scale, charged_usd: `${(1.2 * scale).toFixed(12)}`}],
+  accounts: [{key: "a000000000000001", label: "Claude Max 主号", provider: "anthropic", requests: 128 * scale, input_tokens: 940000 * scale, output_tokens: 81000 * scale, charged_usd: `${(7.3 * scale).toFixed(12)}`}],
+});
+const soldSubscription = (named, id, buyer, name, extra) => ({id, plan_id: "s1", plan_name: "Alice 的 Claude 周卡", name: "Alice 的 Claude 周卡",
+  buyer_number: buyer, ...(named ? {buyer_name: name} : {}), enabled: true, period_days: 7, model_ids: ["family:claude"], created_at: "2026-11-23T10:00:00Z", ...extra});
+const sold = (named) => ({buyer_names_visible: named, truncated: false, subscriptions: [
+  soldSubscription(named, "sub-carol", 2, "Carol", {status: "active", archived: false, period_count: 2, current_period_number: 1,
+    allowance_usd: "15.000000000000", remaining_usd: "7.700000000000", period_ends_at: "2026-12-01T10:00:00Z", expires_at: "2026-12-08T10:00:00Z",
+    consumed_usd: "7.300000000000", requests: 128, ...soldUsage(1)}),
+  soldSubscription(named, "sub-erin", 3, "Erin", {status: "period_exhausted", archived: false, period_count: 4, current_period_number: 2,
+    allowance_usd: "15.000000000000", remaining_usd: "0.000000000000", period_ends_at: "2026-12-02T10:00:00Z", expires_at: "2026-12-23T10:00:00Z",
+    consumed_usd: "15.000000000000", requests: 256, ...soldUsage(2)}),
+  soldSubscription(named, "sub-dave", 1, "Dave", {status: "exhausted", archived: true, period_count: 1, current_period_number: 1,
+    allowance_usd: "15.000000000000", remaining_usd: "0.000000000000", expires_at: "2026-11-30T10:00:00Z",
+    consumed_usd: "15.000000000000", requests: 301, ...soldUsage(2)}),
+]});
 const reviews = {
   pending: [{...sellerPlans[1], seller_user_id: "bob-id", review_status: "pending", review_note: "", submitted_at: "2026-11-24T09:00:00Z",
     on_sale: false, admin_suspended: false, subscribers: 0}],
@@ -75,7 +93,8 @@ async function dashboard(browser, viewport, user, hash, handler) {
     const answer = handler(request, url);
     if (answer !== undefined) return send(answer);
     // Other dashboard panels are outside this fixture; the provider routes are not.
-    if (url.pathname.startsWith("/admin/market") || url.pathname.startsWith("/admin/me/plans") || url.pathname === "/admin/me/sales") {
+    if (url.pathname.startsWith("/admin/market") || url.pathname.startsWith("/admin/me/plans") || url.pathname === "/admin/me/sales" ||
+      url.pathname === "/admin/me/sold-subscriptions") {
       throw new Error(`Unexpected fixture request ${request.method()} ${url.pathname}`);
     }
     return send({error: {message: "不在本测试夹具中", code: "fixture_missing"}}, 404);
@@ -136,6 +155,7 @@ async function dashboard(browser, viewport, user, hash, handler) {
       const {page, errors} = await dashboard(browser, viewport, alice, "my-plans", (request, url) => {
         if (url.pathname === "/admin/me/plans") return myPlans;
         if (url.pathname === "/admin/me/sales") return sales(false);
+        if (url.pathname === "/admin/me/sold-subscriptions") return sold(false);
         if (url.pathname === "/admin/me/plans/s1/usage") return {plan_id: "s1", subscribers: 3, consumed_usd: "9.300000000000",
           accounts: [{account_id: "a000000000000001", label: "Claude Max 主号", provider: "anthropic", requests: 128, input_tokens: 940000, output_tokens: 81000, charged_usd: "9.300000000000"}]};
         return undefined;
@@ -145,6 +165,12 @@ async function dashboard(browser, viewport, user, hash, handler) {
       await page.locator(".billing-plan-card", {hasText: "Alice 的 Claude 周卡"}).getByRole("button", {name: "查看用量"}).click();
       await page.locator("#my-plan-usage-body", {hasText: "Claude Max 主号"}).waitFor();
       assert.equal(await page.locator("#my-sales-body", {hasText: "Carol"}).count(), 0);
+      // Sold subscriptions: two in use, the used-up one archived; buyers by number only.
+      await page.locator("#my-sold-list .sold-subscription", {hasText: "买家 #2"}).waitFor();
+      assert.equal(await page.locator("#my-sold-list .sold-subscription").count(), 2);
+      assert.equal(await page.locator("#my-sold-archive-list .sold-subscription").count(), 1);
+      assert.equal(await page.locator("#my-sold-list", {hasText: "Carol"}).count(), 0);
+      assert.equal(await page.locator("#my-sold-archive-summary").textContent(), "归档（1）");
       // Seller pages carry the seller sub-slogan.
       assert.equal(await page.locator('[data-section="my-plans"] .page-slogan').textContent(), "你出水源，我来汇流");
       assert.ok(await page.locator('[data-section="my-plans"] .page-slogan').isVisible());
@@ -156,9 +182,31 @@ async function dashboard(browser, viewport, user, hash, handler) {
         await page.locator("#seller-plan-dialog").waitFor({state: "visible"});
         await page.waitForTimeout(400);
         await page.screenshot({path: path.join(output, `marketplace-seller-editor-${name}.png`)});
+        await page.keyboard.press("Escape");
       }
       assert.deepEqual(errors, []);
       await page.close();
+      // With the Owner's permission, buyer names show beside the numbers.
+      const named = await dashboard(browser, viewport, alice, "my-plans", (request, url) => {
+        if (url.pathname === "/admin/me/plans") return myPlans;
+        if (url.pathname === "/admin/me/sales") return {...sales(false), buyer_names_visible: true,
+          sales: sales(true).sales.map(({seller_name, ...sale}) => sale)};
+        if (url.pathname === "/admin/me/sold-subscriptions") return sold(true);
+        return undefined;
+      });
+      await named.page.locator("#my-sold-list .sold-subscription", {hasText: "Carol（买家 #2）"}).waitFor();
+      await named.page.locator("#my-sales-body", {hasText: "Carol（买家 #2）"}).waitFor();
+      const soldPanel = named.page.locator('[aria-labelledby="my-sold-title"]');
+      await soldPanel.locator("details.subscription-period-details").first().evaluate((node) => { node.open = true; });
+      await named.page.locator("#my-sold-archive").evaluate((node) => { node.open = true; });
+      // A full-page capture clipped to the panel keeps the sticky header and
+      // the skip link at the top of the page instead of over the cards.
+      await named.page.evaluate(() => { document.activeElement?.blur?.(); scrollTo(0, 0); });
+      const box = await soldPanel.evaluate((node) => { const r = node.getBoundingClientRect(); return {x: r.x + scrollX, y: r.y + scrollY, width: r.width, height: r.height}; });
+      await named.page.screenshot({path: path.join(output, `marketplace-sold-subscriptions-${name}.png`), fullPage: true, clip: box});
+      assert.ok(await named.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      assert.deepEqual(named.errors, []);
+      await named.page.close();
     }
 
     const owner = {id: "owner-id", role: "owner", username: "owner", display_name: "管理员"};
@@ -167,7 +215,7 @@ async function dashboard(browser, viewport, user, hash, handler) {
       const {page, errors} = await dashboard(browser, viewport, owner, "market", (request, url) => {
         if (request.method() !== "GET") writes.push({path: url.pathname, method: request.method(), body: request.postDataJSON()});
         if (url.pathname === "/admin/market/settings") return {enabled: true, commission_rate: "0.1", max_accounts_per_user: 5, max_plans_per_user: 3,
-          allow_member_suppliers: false, max_egress_servers_per_user: 2, revision: 7, updated_at: "2026-11-24T08:00:00Z"};
+          allow_member_suppliers: false, max_egress_servers_per_user: 2, sellers_see_buyer_names: true, revision: 7, updated_at: "2026-11-24T08:00:00Z"};
         if (url.pathname === "/admin/market/reviews") return reviews;
         if (url.pathname === "/admin/market/sales") return sales(true);
         if (url.pathname === "/admin/market/reviews/s2") return {...reviews.pending[0], review_status: "rejected"};
@@ -176,6 +224,7 @@ async function dashboard(browser, viewport, user, hash, handler) {
       await page.locator("#market-reviews-list .billing-plan-card", {hasText: "Bob 的 GPT 日卡"}).waitFor();
       await page.locator("#market-sales-body", {hasText: "Carol"}).waitFor();
       assert.equal(await page.locator("#market-review-badge").textContent(), "1");
+      assert.ok(await page.locator("#market-settings-form input[name=sellers_see_buyer_names]").isChecked());
       await page.screenshot({path: path.join(output, `marketplace-owner-${name}.png`), fullPage: true});
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       if (name === "desktop") {
@@ -188,6 +237,6 @@ async function dashboard(browser, viewport, user, hash, handler) {
       assert.deepEqual(errors, []);
       await page.close();
     }
-    console.log("Marketplace browser: member catalog and third-party consent, seller plans with sales and usage, Owner review and sales, desktop/mobile passed");
+    console.log("Marketplace browser: member catalog and third-party consent, seller plans with sales, usage and sold subscriptions, Owner review and sales, desktop/mobile passed");
   } finally { await browser.close(); }
 })().catch(error => {console.error(error); process.exitCode = 1;});

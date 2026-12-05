@@ -12,6 +12,7 @@
   - 开启商城：同时开放成员的供应商、自用、卖家套餐和购买成员套餐；需要已配置账号出口服务。
   - 抽成比例：0–1，最多 6 位小数（0.1 即 10%）。每笔成交按当时的比例计算并记入成交记录，之后修改不影响已成交的订单。
   - 每人供应商上限（0–256）、每人套餐上限（0–100，已删除的套餐不计）、每人出口服务器上限（0–32）、是否允许成员添加 API Key 供应商。
+  - 允许卖家看到买家名称（`sellers_see_buyer_names`，默认关闭，必填）：开启后卖家在销售收入和已售订阅中看到买家的显示名称（仍带买家编号），买家在商城的成员套餐卡片上会看到这条提示；关闭时只显示买家编号。买家的用户 ID 任何时候都不发给卖家。
   - 保存需要 5 分钟内验证过身份，并带上当前设置版本；版本不符说明别人刚改过，刷新后再保存。
 - 侧栏“商城管理”旁的红色数字是待审核的套餐数。
 
@@ -34,9 +35,11 @@
 
 ### 销售收入与用量
 
-- **销售收入**：每笔购买或续费一行，显示成交额、抽成（含当时的比例）和到账金额，以及合计。买家只显示为“买家 #N”，N 是该买家第一次购买你的套餐的顺序；你看不到买家的名字或账号。
+- **销售收入**：每笔购买或续费一行，显示成交额、抽成（含当时的比例）和到账金额，以及合计。买家显示为“买家 #N”，N 是该买家第一次购买你的套餐的顺序；Owner 开启“允许卖家看到买家名称”后显示为“名称（买家 #N）”。你看不到买家的账号。
+- **已售订阅**：每个由你的套餐售出的订阅一张卡片，和买家在“额度与订阅”看到的一致：本周期剩余额度与进度、周期额度、第几期、本期结束与最终到期、适用模型、购买时间，再加上累计消耗和请求数；展开“按模型”“按账号”可看请求数、Token 数和扣除额度。额度用完（最后一期剩余为 0）、已到期或已停用的订阅移入下方“归档”；非最后一期用完显示“本期已用完”，下一期开始后恢复。最多显示最近 500 个订阅。
 - **到账**：净额立即记入你的现金余额（流水类型“套餐销售收入”，不含买家信息），可以像充值一样用于购买套餐或按量付费；不支持提现。抽成为 100% 时没有到账流水。
 - **查看用量**：按账号汇总由这个套餐的订阅付费的请求数、Token 数和扣除额度，以及有效订阅数。不显示买家。
+- 买家在商城的成员套餐卡片上会看到：卖家能看到这个订阅的剩余额度、用过的模型、账号和消耗，以及卖家是否能看到买家名称。
 
 ## 购买（所有用户）
 
@@ -85,7 +88,8 @@ Owner 可据此联系卖家或下架套餐、人工处理买家余额。见[运�
 | `POST /admin/me/plans/{id}/submit` | 提交审核（`version`） | 成员，近期验证 |
 | `PUT /admin/me/plans/{id}/listing` | 上架或下架（`operation_id`、`version`、`active`） | 成员，近期验证 |
 | `GET /admin/me/plans/{id}/usage` | 套餐用量（按账号） | 成员 |
-| `GET /admin/me/sales?limit=&offset=` | 销售收入（买家匿名） | 成员 |
+| `GET /admin/me/sales?limit=&offset=` | 销售收入（买家编号；Owner 允许时含买家名称） | 成员 |
+| `GET /admin/me/sold-subscriptions` | 已售订阅：剩余额度、累计消耗、按模型和按账号的用量，`archived` 标记归档（买家编号；Owner 允许时含名称） | 成员 |
 | `POST /admin/billing/me/purchases` | 购买，可带 `acknowledge_third_party`、`discount_ratio`（平台套餐的官方折扣，成员套餐忽略） | 已登录，近期验证 |
 | `POST /admin/billing/me/subscriptions/{id}/renewals` | 续费，可带 `acknowledge_third_party`、`discount_ratio`（同上） | 已登录，近期验证 |
 | `PUT /admin/billing/me/subscriptions/{id}/third-party-consent` | `{"acknowledged": bool}`，确认或撤回卖家 API Key 供应商（只接受本人的成员套餐订阅） | 已登录，近期验证 |
@@ -95,7 +99,7 @@ Owner 可据此联系卖家或下架套餐、人工处理买家余额。见[运�
 | `GET /admin/market/sales?limit=&offset=` | 全部成交 | Owner |
 | `PUT /admin/billing/official-discount` | `{"enabled": bool, "ratio", "revision", "operation_id"}`，只作用于平台套餐 | Owner，近期验证 |
 
-成员访问 Owner 接口得到 403；Owner 访问成员的 `/admin/me/plans`、`/admin/me/sales` 也得到 403。读写他人的套餐一律返回 404，不暴露是否存在。
+成员访问 Owner 接口得到 403；Owner 访问成员的 `/admin/me/plans`、`/admin/me/sales`、`/admin/me/sold-subscriptions` 也得到 403。读写他人的套餐一律返回 404，不暴露是否存在。
 
 主要错误码：`marketplace_disabled`（404）、`seller_plan_limit`、`plan_not_on_sale`、`third_party_acknowledgement_required`、`seller_plan_suspended`、`plan_review_state`、`billing_plan_changed`、`official_discount_changed`（均为 409）、`self_purchase`（400）。
 
