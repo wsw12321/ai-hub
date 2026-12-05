@@ -23,6 +23,10 @@ import (
 const supplierStickyTTL = 5 * time.Minute
 const mixedDispatchScopeID = "00000000-0000-4000-8000-000000000001"
 
+// mixedDispatchAttempts bounds the attempts of one request that reach an
+// upstream. Accounts refused before dispatch do not count: see forwardMixed.
+const mixedDispatchAttempts = 4
+
 type supplierSlot struct {
 	active int
 	until  time.Time
@@ -423,7 +427,13 @@ func (s *Server) forwardMixed(w http.ResponseWriter, r *http.Request, prepared p
 	bound := s.supplierRuntime.binding(bindKey, now)
 	var result gatewayproxy.Result
 	failure := mixedUnavailable()
-	for attempt := 0; attempt < 4 && len(limits) > 0 && ctx.Err() == nil; attempt++ {
+	// Selection prefers the accounts with the least recent spend, which are
+	// often the official accounts CPA reports full. Refusing one of them, or a
+	// supplier whose slot was taken, costs no upstream call, so it does not
+	// use up an attempt: otherwise a few full accounts would hide a supplier
+	// with free slots. Every iteration removes its account from limits, so the
+	// loop still ends once each candidate has been offered.
+	for dispatched := 0; dispatched < mixedDispatchAttempts && len(limits) > 0 && ctx.Err() == nil; {
 		var id string
 		s.supplierRuntime.mu.Lock()
 		for candidate, limit := range limits {
@@ -465,10 +475,11 @@ func (s *Server) forwardMixed(w http.ResponseWriter, r *http.Request, prepared p
 				}
 			}
 		}
-		if id == "" {
+		limit, offered := limits[id]
+		if id == "" || !offered {
+			// Removing the chosen account is what bounds this loop.
 			break
 		}
-		limit := limits[id]
 		delete(limits, id)
 		incoming := r.Clone(ctx)
 		incoming.ContentLength = prepared.body.replayBytes
@@ -509,6 +520,11 @@ func (s *Server) forwardMixed(w http.ResponseWriter, r *http.Request, prepared p
 		if writer.responseStarted() || !result.FirstByteAt.IsZero() || result.BytesOut != 0 || result.AbortStream || !mixedRetryable(failure) {
 			return result, failure, true
 		}
+		if !suppliers[id] && failure.Code == "upstream_concurrency_exceeded" {
+			// CPA refused the pinned account before contacting the upstream.
+			continue
+		}
+		dispatched++
 	}
 	return result, failure, true
 }

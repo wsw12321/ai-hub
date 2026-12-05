@@ -4,6 +4,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,15 +20,38 @@ import (
 	"github.com/wsw/codex-gateway/internal/store"
 )
 
-// Every official account is full in CPA while an API key supplier has spare
-// slots. The supplier has more recent spend, so weighted selection offers the
-// full official accounts first. The request must still reach the supplier.
+// An API key supplier with free slots has more recent spend than every
+// official account, so weighted selection offers it last.
 func TestMixedRoutingReachesSupplierBehindFullOfficialAccounts(t *testing.T) {
+	t.Run("full official accounts do not use up attempts", func(t *testing.T) {
+		// CPA refuses each pinned account at once: every slot is taken.
+		code, tried := runMixedSupplierOrdering(t, 6, http.StatusTooManyRequests, "upstream_concurrency_exceeded")
+		if code != "supplier_egress_unavailable" || len(tried) != 6 {
+			t.Fatalf("got %s after %d official accounts; want every full account offered and then the supplier", code, len(tried))
+		}
+	})
+	t.Run("upstream failures keep the attempt limit", func(t *testing.T) {
+		// These accounts reached the upstream and failed: each is a real attempt.
+		code, tried := runMixedSupplierOrdering(t, 6, http.StatusInternalServerError, "server_error")
+		if code != "server_error" || len(tried) != mixedDispatchAttempts {
+			t.Fatalf("got %s after %d official accounts; want the upstream failure after %d attempts", code, len(tried), mixedDispatchAttempts)
+		}
+	})
+}
+
+// runMixedSupplierOrdering sends one new-conversation request while every
+// official account answers with status and code. It returns the request's
+// error code and the official accounts CPA was asked to use, in order.
+func runMixedSupplierOrdering(t *testing.T, officialCount, status int, code string) (string, []string) {
+	t.Helper()
 	f := newInvitationHTTPFixture(t)
 	s, ctx := f.s, t.Context()
-	member, _, _ := profileHTTPMember(t, f, "mixed-starvation")
+	member, _, _ := profileHTTPMember(t, f, "mixed-ordering")
 	const model, supplierID = "gpt-6.1-sol", "9999999999999999"
-	officialIDs := []string{"1111111111111111", "2222222222222222", "3333333333333333", "4444444444444444"}
+	officialIDs := make([]string, officialCount)
+	for i := range officialIDs {
+		officialIDs[i] = fmt.Sprintf("%016d", i+1)
+	}
 	pepper := []byte(strings.Repeat("k", 32))
 	s.config.KeyPepper, s.config.APIKeyEncryptionKey = pepper, pepper
 	s.config.BodyLimit = 1 << 20
@@ -79,12 +103,12 @@ func TestMixedRoutingReachesSupplierBehindFullOfficialAccounts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The supplier served the overflow earlier, so it has the smallest
-	// allocation deficit and is offered last.
+	// The supplier served earlier overflow, so it has the smallest allocation
+	// deficit and is offered last.
 	if _, err := s.store.DB().ExecContext(ctx, `INSERT INTO billing_ledger_entries
 		(user_id, entry_type, amount_usd, cash_delta_usd, request_id, upstream_account_id,
 		 model, actual_cost_usd, charged_usd, group_charged_usd, personal_charged_usd, uncovered_usd, usage_requested_at, created_at)
-		VALUES ($1,'usage_charge',1,0,'mixed-starvation-history',$2,$3,1,0,0,0,1,now()-interval '1 hour',now()-interval '1 hour')`,
+		VALUES ($1,'usage_charge',1,0,'mixed-ordering-history',$2,$3,1,0,0,0,1,now()-interval '1 hour',now()-interval '1 hour')`,
 		member.ID, supplierID, model); err != nil {
 		t.Fatal(err)
 	}
@@ -109,8 +133,6 @@ func TestMixedRoutingReachesSupplierBehindFullOfficialAccounts(t *testing.T) {
 		case pluginPath("upstream-accounts/funding-layers"):
 			writeJSON(w, 200, map[string]string{"protocol": gatewayproxy.GroupUpstreamAccountLayersV1})
 		case "/v1/responses":
-			// The plugin's answer when the one account it was pinned to has no
-			// free slot: an immediate 429, before any upstream call.
 			var groups []struct {
 				AccountIDs []string `json:"account_ids"`
 			}
@@ -120,8 +142,7 @@ func TestMixedRoutingReachesSupplierBehindFullOfficialAccounts(t *testing.T) {
 				tried = append(tried, group.AccountIDs...)
 			}
 			mu.Unlock()
-			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": map[string]string{
-				"type": "rate_limit_error", "code": "upstream_concurrency_exceeded", "message": "upstream_concurrency_exceeded"}})
+			writeJSON(w, status, map[string]any{"error": map[string]string{"type": "upstream_error", "code": code, "message": code}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -136,10 +157,7 @@ func TestMixedRoutingReachesSupplierBehindFullOfficialAccounts(t *testing.T) {
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Authorization", "Bearer "+key.Token)
 	w := httptest.NewRecorder()
-	started := time.Now()
 	s.Handler().ServeHTTP(w, r)
-	elapsed := time.Since(started)
-
 	var body struct {
 		Error struct {
 			Code string `json:"code"`
@@ -148,11 +166,11 @@ func TestMixedRoutingReachesSupplierBehindFullOfficialAccounts(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &body)
 	mu.Lock()
 	defer mu.Unlock()
-	t.Logf("status=%d code=%s elapsed=%s official accounts tried=%v", w.Code, body.Error.Code, elapsed.Round(time.Millisecond), tried)
-	if body.Error.Code == "upstream_concurrency_exceeded" {
-		t.Fatalf("request ended with 429 upstream_concurrency_exceeded after %d full official accounts; the supplier with free slots was never tried", len(tried))
+	t.Logf("status=%d code=%s official accounts tried=%v", w.Code, body.Error.Code, tried)
+	for _, id := range tried {
+		if id == supplierID {
+			t.Fatalf("the supplier was sent to CPA: %v", tried)
+		}
 	}
-	if body.Error.Code != "supplier_egress_unavailable" {
-		t.Fatalf("want the supplier dispatch to be attempted (supplier_egress_unavailable), got %d %s", w.Code, w.Body)
-	}
+	return body.Error.Code, append([]string(nil), tried...)
 }
