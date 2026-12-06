@@ -1,10 +1,40 @@
-# CPA v8.0.59 原生模型与定价迁移
+# CPA 原生模型与定价迁移
 
-Gateway 固定使用 CLIProxyAPI **v8.0.59**（commit `c5251b57b3fa5dcbc689f514f4aa166daacb4481`）的模型目录，
-公开范围限于已经接入的供应商和审核过的模型。
-目录同步由 Gateway 启动时执行，只有同时满足价格、用户权限、API Key 白名单和上游账号能力的模型才会在
-`/v1/models` 中返回。Antigravity 默认模型为 `gemini-3.8-flash-high`；模型 ID 必须精确匹配，不能用
-别名替代。
+Gateway 使用 CLIProxyAPI **v8.1.17**（commit `b2e9927fc1f8be7e4c801f1bec58a8fe6c2a3f00`）
+的内置目录和账号模型发现结果。目录同步由 Gateway 启动时执行，`/v1/models` 仅返回同时满足价格、
+用户权限、API Key 白名单和上游账号能力的模型。Antigravity 默认使用 `gemini-3.8-flash-high`，
+请求使用账号实际提供的精确模型 ID。`ANTIGRAVITY_MODEL_ROUTES_JSON` 留空或为 `{}` 时启用全部已审模型，
+显式配置时仅启用列出的 ID。
+
+## v8.1.17 Antigravity 目录与价格
+
+| Antigravity 模型 ID | 计费参照的 Gemini Developer API 模型 | Standard 输入 / 缓存读取 / 输出（美元／百万 tokens） |
+| --- | --- | ---: |
+| `gemini-3-flash` | `gemini-3-flash-preview` | 0.50 / 0.05 / 3 |
+| `gemini-3.1-flash-lite` | `gemini-3.1-flash-lite-preview` | 0.25 / 0.025 / 1.50 |
+| `gemini-3.5-flash-lite` | `gemini-3.5-flash-lite` | 0.30 / 0.03 / 2.50 |
+| `gemini-3.8-flash-high` | `gemini-3.8-flash` | 0.75 / 0.075 / 3.75 |
+| `gemini-4-argon-high` | `gemini-4-argon` | 2 / 0.10 / 10 |
+| `gemini-3.1-pro-low`、`gemini-pro-agent` | `gemini-3.1-pro-preview` | 输入 ≤200,000 为 2 / 0.20 / 12，输入 >200,000 为 4 / 0.40 / 18 |
+| `gemini-3.6-flash-high` | `gemini-3.6-flash` | 0.75 / 0.075 / 3.75 |
+| `gemini-3.7-flash` | `gemini-3.8-flash` | 0.75 / 0.075 / 3.75 |
+| `gemini-4-argon` | `gemini-4-argon` | 4 / 0.20 / 20 |
+
+本次为表中后五个 ID 增加 Antigravity 路由和等价用量价格，前五个沿用原价。CPA 根据 Antigravity
+OAuth 账号的发现结果注册这些 ID。Google 的按量价格用于 Gateway 本地计费，Antigravity 订阅
+按自身条款收费。来源见 [v8.1.17 验证记录](cpa-v8.1.17-validation.md#模型目录与定价)。
+
+Google 将 Gemini Developer API 的 `gemini-3.7-flash` 请求送往 `gemini-3.8-flash`，并公布自
+2026-12-15 起将 `gemini-4-argon` 请求送往 `gemini-4-carbon`。Gemini 3.6 Flash 和 3.8 Flash
+的当前 Standard 价格持续至 2026-12-31，2027-01-01 起为 `1.50 / 0.15 / 7.50`。这些日期由 Google
+规定，Gateway 价格随内置目录更新。Antigravity 端的可用性以账号发现为准。
+[Gemini 3.7 Flash](https://aistudio.google.com/docs/models/gemini-3.7-flash) ·
+[Gemini 4 Argon](https://aistudio.google.com/docs/models/gemini-4-argon) ·
+[Gemini 3.6 Flash 定价](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.6-flash) ·
+[Gemini 3.8 Flash 定价](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.8-flash)
+
+启动时，目录同步会把重新纳入的 ID 标为活动并保留已有默认权限、用户权限和计费倍率。
+受限 API Key 仍依其白名单校验。`gemini-3.7-flash-high` 继续保留为退役 ID。
 
 ## v8.0.59 目录变更
 
@@ -38,15 +68,15 @@ v8.0.30 新增以下两个模型（v8.0.48 保持不变）：
 | `claude-haiku-5-5` | 1,000,000 | 128,000 | 输入 ≤100,000：0.10 / 0.01 / 0.50；输入 >100,000：0.50 / 0.05 / 2.50 |
 | `gemini-4-argon-high` | 1,048,576 | 1,048,576 | 2 / 0.10 / 10 |
 
-当前 Antigravity 公开目录共五个 ID：`gemini-3-flash`、`gemini-3.8-flash-high`、
+当时的 Antigravity 公开目录共五个 ID，为`gemini-3-flash`、`gemini-3.8-flash-high`、
 `gemini-3.1-flash-lite`、`gemini-3.5-flash-lite` 和 `gemini-4-argon-high`。
 Haiku 5.5 走 Anthropic Messages。上游目录将 Haiku 5.5 标记为支持文本、图片、thinking 和原生 web search，
 Argon-high 标记为支持文本、图片、音频、视频和 web search；Gateway 的 Antigravity 请求校验仍只开放
 文本与客户端函数工具，上游能力描述不代表这些媒体或内置工具已开放。
 
-基础 `gemini-4-argon` 属于上游 `gemini` provider，四个 Muse Wonder ID 属于 `meta` provider；
-这两个 provider 本次均未接入。基础 Argon 和 Muse 不配置价格、默认权限或新请求路由，也不会出现在
-Gateway 的公开目录中，不能通过改名路由到 Argon-high。
+在 v8.0.30，基础 `gemini-4-argon` 列于上游 `gemini` provider，四个 Muse Wonder ID
+列于 `meta` provider，当时未接入。v8.1.17 对同名 `gemini-4-argon` 的支持来自 Antigravity
+OAuth 账号发现。
 
 以上价格于 2026-10-17 核对 [Anthropic 官方定价](https://platform.claude.com/docs/en/about-claude/pricing)
 和 [Google 官方定价](https://ai.google.dev/gemini-api/docs/pricing)。Haiku 5.5 使用 TTL 缓存模式，
@@ -63,9 +93,8 @@ v8.0.30 从活动目录移除以下上游删除的 ID：
 - `gemini-3.7-flash-high`
 - `gemini-3.7-flash`
 
-删除只会将 `model_access_defaults.catalog_active` 设为 `false`。旧名称保留在历史 usage、账单快照和受限
-API Key allowlist 中，因此历史记录仍可读取；新请求会被拒绝。受限 Key 不会被清空，也不会因目录同步而
-获得新模型。旧桥接时期的其它 ID 只保留为退役名称，不能通过 CPA 原生路由重新启用。
+当时删除只将 `model_access_defaults.catalog_active` 设为 `false`。旧名称保留在历史 usage、
+账单快照和受限 API Key allowlist 中。四个重新纳入的 ID 见上文 v8.1.17 记录。
 
 > 价格已改为内置目录（[用量价格目录](operations.md#用量价格目录)），`cpa-pricing-migrate` 与
 > `GATEWAY_USAGE_PRICING_JSON` 已移除。以下为当时的历史步骤；回滚这次切换需检出包含该工具的旧 revision。
@@ -107,12 +136,12 @@ v1 配置必须先人工转换到 v2；工具不会隐式改变旧计费语义�
 ```
 
 `pricing.rollback.json` 是完整的条件恢复快照，须保留用于审计和后续比较，**不要直接加载为运行配置**。
-它可能恢复 v8.0.20 的 `gemini-pro-agent` 等价格；本次 Gateway 在普通 `cpa` 模式下仍拒绝退役 ID，
-不会因为价格恢复而重新开放。价格快照恢复与选择可运行的回滚传输是两个步骤。
+它可能恢复 v8.0.20 的 `gemini-pro-agent` 等历史价格。普通 CPA 模式按运行版本审核的
+模型集合校验路由与价格，快照只用于核对历史配置。
 
 旧 Antigravity 桥接与 legacy 路由已于 2026-11-13 删除（[路线图第 8 步](cpa-plugin-roadmap.md#8-改为默认并清理)），
 不再能用恢复快照为它生成 `pricing.legacy.json`；Gateway 在 Antigravity 价格目录中出现未审 ID 时拒绝启动。
-若继续使用普通 CPA 传输，则保持当前审核过的 CPA 模型集合，不能用完整恢复快照或 legacy 路由重新开放旧 ID。
+普通 CPA 传输使用当前运行版本审核过的模型集合。
 
 ## 当前 CPA 请求示例
 

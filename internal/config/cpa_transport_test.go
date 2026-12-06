@@ -14,7 +14,7 @@ func TestCPADefaultsAndBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.AntigravityModelRoutes) != 5 || cfg.CPAManagementToken != strings.Repeat("m", 43) {
+	if len(cfg.AntigravityModelRoutes) != len(AntigravityModels()) || cfg.CPAManagementToken != strings.Repeat("m", 43) {
 		t.Fatal("CPA defaults missing")
 	}
 	for _, change := range []func(*Config){

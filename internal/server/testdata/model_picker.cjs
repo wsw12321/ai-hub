@@ -203,7 +203,8 @@ test("display names use x.x versions and the catalog sorts newest first by tier"
   assert.deepEqual(byGroup("GPT"), ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
     "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.4", "gpt-5.4-mini"]);
   assert.deepEqual(byGroup("Claude"), ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-fable-5-1", "claude-haiku-4-5-20251001"]);
-  assert.deepEqual(byGroup("Gemini"), ["gemini-4-argon-high", "gemini-3.8-flash-high", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash"]);
+  assert.deepEqual(byGroup("Gemini"), ["gemini-4-argon", "gemini-4-argon-high", "gemini-3.8-flash-high", "gemini-3.7-flash", "gemini-3.6-flash-high",
+    "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.1-pro-low", "gemini-3-flash", "gemini-pro-agent"]);
 });
 
 test("pickers hide dated snapshots unless chosen and list unpriced Gemini models as unselectable", () => {

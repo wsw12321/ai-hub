@@ -185,7 +185,7 @@ class CPAPluginDeploymentTests(unittest.TestCase):
         gateway = read(ROOT / "internal" / "config" / "antigravity.go")
         body = gateway[gateway.index("func AntigravityModels() []string {"):gateway.index("// RetiredAntigravityModels")]
         reviewed = re.findall(r'"([a-z0-9.-]+)"', body)
-        self.assertEqual(len(reviewed), 5)
+        self.assertEqual(len(reviewed), 10)
         for model in reviewed:
             self.assertFalse(excluded(model), model)
         for model in ("claude-opus-4-6-thinking", "claude-sonnet-4-6", "claude-opus-5-5-high",
@@ -196,14 +196,17 @@ class CPAPluginDeploymentTests(unittest.TestCase):
 
         # The catalog itself lives in the CPA binary, so the proof is the
         # end-to-end test: it starts CPA with exactly this block, lets the
-        # provider report the binary's whole catalog, and requires the same
-        # five models. The Dockerfile asserts that test by name (see above).
+        # provider report the binary's whole catalog and additional model
+        # discoveries, and requires the same reviewed models.
         harness = read(PLUGIN / "e2e" / "harness_test.go")
         self.assertIn(block.group(0), harness)
         catalog_test = read(PLUGIN / "e2e" / "catalog_e2e_test.go")
-        declared = catalog_test[catalog_test.index("var reviewedAntigravityModels = []string{"):]
-        declared = declared[:declared.index("}\n")]
-        self.assertEqual(sorted(re.findall(r'"([a-z0-9.-]+)"', declared)), sorted(reviewed))
+        declared = re.findall(
+            r"var (?:embedded|discovered)ReviewedAntigravityModels = \[\]string\{([^}]+)\}",
+            catalog_test,
+        )
+        self.assertEqual(len(declared), 2)
+        self.assertEqual(sorted(re.findall(r'"([a-z0-9.-]+)"', "".join(declared))), sorted(reviewed))
         self.assertIn("/v0/management/model-definitions/antigravity", catalog_test)
         self.assertIn("TestAntigravityModelCatalog", self.dockerfile)
         # The image probe confirms the shipped binary parsed the rule.

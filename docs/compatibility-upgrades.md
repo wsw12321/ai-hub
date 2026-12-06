@@ -78,12 +78,13 @@ Gateway 仍是账号出口的唯一来源，插件只负责让 CPA 照着执行�
 
 ### Antigravity 模型限制
 
-Antigravity 账号只注册 Gateway 已审并定价的五个模型：`gemini-3-flash`、
-`gemini-3.1-flash-lite`、`gemini-3.5-flash-lite`、`gemini-3.8-flash-high`、
-`gemini-4-argon-high`。CPA 为该 Provider 内置的目录还列有 Claude、GPT、图像模型以及尚未
-评审定价的 Gemini 模型（v8.0.69 与 v8.0.76 中另有九个），账号实际注册的是这份目录与 Google 为该账号
-返回的模型列表的交集。入口脚本在生成的配置中用 CPA 原生的 `oauth-excluded-models` 排除其余
-部分：
+Gateway 为十个 Antigravity ID 提供已审价格和路由。具体 ID 为 `gemini-3-flash`、`gemini-3.1-flash-lite`、`gemini-3.5-flash-lite`、
+`gemini-3.8-flash-high`、`gemini-4-argon-high`、`gemini-3.1-pro-low`、`gemini-3.6-flash-high`、
+`gemini-3.7-flash`、`gemini-4-argon` 和 `gemini-pro-agent`。
+前五个在 CPA 内置的 Antigravity 目录中。后五个可由 CPA 根据账号模型发现结果注册。
+Gateway 公开模型还要通过配置路由、用户权限、API Key 白名单和可用账号筛选。
+CPA 内置目录包含 Claude、GPT、图像模型和未定价的 Gemini，入口脚本使用下列
+`oauth-excluded-models` 规则。
 
 ```yaml
 oauth-excluded-models:
@@ -100,12 +101,11 @@ oauth-excluded-models:
 Gemini 3.8 Flash Tiered、Gemini 4 Carbon 与 Gemini 4 Hydrogen 在 v8.0.69 加入排除列表。
 Gemini 4 Neon XHigh 在 v8.1.1 加入。精确匹配这些 ID 可保留已审的 `gemini-4-argon-high`。
 
-规则是排除列表，不是允许列表，所以由三处检查保证它与目录保持一致：
+构建与部署使用三项检查核对排除规则与模型目录。
 
-- 端到端测试 `TestAntigravityModelCatalog` 在镜像构建中运行。它向正在测试的 CPA 二进制
-  查询其内置目录（`GET /v0/management/model-definitions/antigravity`），让假的供应商为
-  账号返回整份目录外加已退役和属于其他 Provider 的 ID，然后要求该账号注册的模型恰好是
-  这五个。CPA 升级后目录里多出一个模型时，构建失败。
+- 端到端测试 `TestAntigravityModelCatalog` 在镜像构建中运行。它使用正在测试的 CPA 二进制的
+  内置目录和模拟账号发现结果核对模型注册，验证已审 ID 和既有排除规则。上游内置目录新增的模型
+  需要完成价格审核或列入排除规则。
 - 部署静态校验核对入口脚本与端到端测试使用同一段配置，规则不遮住任何已审模型，并且已审
   列表与 `internal/config/antigravity.go` 一致。
 - 镜像探针通过 CPA 的管理 API 确认运行中的二进制解析到了这条规则，且没有针对其他 Provider
@@ -113,7 +113,7 @@ Gemini 4 Neon XHigh 在 v8.1.1 加入。精确匹配这些 ID 可保留已审的
 
 不加限制时，Antigravity 账号会注册 `claude-sonnet-4-6` 等模型。CPA 把同一模型的候选账号
 一起交给调度插件，而插件要求一次选号的候选属于同一个 Provider，于是这个模型的请求得到
-503。Gateway 不为这些模型定价，本来就不会发出这类请求；排除规则让 CPA 一侧也不依赖这一点。
+503。排除规则让这些模型只通过各自的 Provider 注册。
 
 目录新增模型导致构建失败时，二选一：把它加入排除规则；或者评审后为它定价
 （内置目录 `internal/config/data/pricing.json`，部署无需改配置），并加入 `AntigravityModels()` 与测试中的
@@ -121,11 +121,10 @@ Gemini 4 Neon XHigh 在 v8.1.1 加入。精确匹配这些 ID 可保留已审的
 
 ### Provider 缓存与会话标识
 
-补丁镜像把各 Provider 的缓存键改成了“调用方 + 用户 + 账号”的哈希。插件模式依靠 CPA 原生的
-调用方作用域：CPA 推导的会话身份和按会话保存的重放状态都按调用方隔离，但不按账号隔离；
-客户端自带的会话标识（如 `prompt_cache_key`）原样发给上游；另有两处可达的缓存的键不含
-调用方。逐项结果、影响和准备提交上游的报告见
-[CPA Provider 缓存键核对](cpa-provider-cache-audit.md)。
+CPA 推导的会话身份包含调用方作用域。v8.1.17 的 Antigravity 推理重放在有上游凭证作用域时
+也将其纳入缓存键，续传凭证绑定使用调用方与续传令牌作为键。客户端提供的 `prompt_cache_key`
+沿用 CPA 原生传递规则。已知的缓存键缺口与本次升级的核对记录见
+[CPA Provider 缓存键核对](cpa-provider-cache-audit.md) 和 [v8.1.17 验证记录](cpa-v8.1.17-validation.md)。
 
 ### 额度查询
 
@@ -240,8 +239,8 @@ Gateway 用与 Owner 查询相同的非自动读数写入额度守卫，并要�
 | 1 | 自定义“哪些错误可以换账号” | CPA 原生规则，上限仍是 4 个账号。实测 429、500、403 会换账号，400 直接返回 | 判定逻辑在执行循环内部，插件接触不到 |
 | 2 | 归因写在响应头里 | Gateway 请求账本 | 只依赖调度这一个扩展点，对所有端点一致 |
 | 3 | 执行器内拒绝重定向、固定上游主机 | 不保留，依靠出口白名单 | 属于 CPA 内部代码 |
-| 4 | Provider 缓存按调用方和账号隔离；发给上游的会话标识换成含用户和账号的哈希 | CPA 原生按调用方隔离，不按账号隔离；客户端自带的会话标识原样发给上游；两处缓存的键不含调用方，利用需要知道对方的上游消息 ID（见[核对记录](cpa-provider-cache-audit.md)） | 属于 CPA 内部代码；缺口提交上游，不进残余补丁 |
-| 5 | Antigravity 只注册五个已审模型 | 相同，改用 CPA 原生的 `oauth-excluded-models` 实现，构建时按二进制内置的目录核对 | 排除列表需要随目录维护，由构建中的测试把关 |
+| 4 | Provider 缓存按调用方和账号隔离；发给上游的会话标识换成含用户和账号的哈希 | CPA 派生会话身份按调用方隔离，Antigravity 推理重放也可按凭证隔离。客户端提供的标识沿用 CPA 原生规则，既有缓存键缺口见[核对记录](cpa-provider-cache-audit.md) | 属于 CPA 内部代码；缺口提交上游，不进残余补丁 |
+| 5 | Antigravity 只注册五个已审模型 | CPA 原生的 `oauth-excluded-models` 配合 Gateway 已审目录，构建时核对内置目录和账号发现 | 排除列表需要随目录维护，由构建中的测试把关 |
 | 6 | Gemini 历史校验返回 `new_session_required` | 返回上游原生错误 | 需要让完整请求体经过插件 |
 | 7 | 重复凭证在加载时隔离 | Codex 重复文件在选号时过滤，只用最近刷新的一份；Antigravity/Claude 同一身份有多份时全部不可用 | 插件没有加载期钩子 |
 | 8 | CPA 管理 API 关闭 | 开启，使用独立密钥，仅内部网络可达 | 插件路由挂在管理 API 之下 |
@@ -362,6 +361,9 @@ Claude 与 Antigravity 目录不变。插件接口新增的执行器用量归因
 
 2026-11-23 升级到 v8.1.1（上游 127 个提交、474 个文件）。同一份残余补丁可以无 fuzz 应用。
 Antigravity 新增的 `gemini-4-neon-xhigh` 加入排除列表。过程见 [v8.1.1 验证记录](cpa-v8.1.1-validation.md)。
+
+2026-12-06 升级到 v8.1.17。现有残余补丁可直接应用，Gateway 为 CPA 发现的五个 Antigravity ID
+增加价格和路由。过程见 [v8.1.17 验证记录](cpa-v8.1.17-validation.md)。
 
 ### 回退
 
