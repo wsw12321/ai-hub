@@ -2266,6 +2266,17 @@ code {
   font-variant-numeric: tabular-nums;
 }
 
+.billing-refund-periods {
+  display: grid;
+  gap: .55rem;
+  margin: .75rem 0;
+  padding-inline-start: 1.25rem;
+}
+
+.billing-refund-periods small {
+  display: block;
+}
+
 .billing-purchase-warning,
 .billing-plan-pending {
   padding: .8rem 1rem;

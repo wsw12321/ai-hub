@@ -155,8 +155,14 @@ func TestBillingSourcePreferencesPostgresIntegration(t *testing.T) {
 						wantAmounts = append(wantAmounts, "1.000000000000")
 					}
 				}
+				uncovered := 4 - len(wantSources)
+				if mask&8 == 0 && uncovered > 0 {
+					wantSources = append(wantSources, "cash")
+					wantAmounts = append(wantAmounts, fmt.Sprintf("%d.000000000000", uncovered))
+					uncovered = 0
+				}
 				billingIntegrationAssertAllocations(t, ctx, repository, requestID, wantSources, wantAmounts)
-				if settled.UncoveredUSD == nil || *settled.UncoveredUSD != fmt.Sprintf("%d.000000000000", 4-len(wantSources)) {
+				if settled.UncoveredUSD == nil || *settled.UncoveredUSD != fmt.Sprintf("%d.000000000000", uncovered) {
 					t.Fatalf("settlement used a source restored after admission: %+v", settled)
 				}
 				if err := repository.SettleQuota(ctx, requestID, 4_000_000, base.Add(5*time.Second)); err != nil {

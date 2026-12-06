@@ -89,6 +89,7 @@ func TestBillingPlanWriteRoutesEnforceBrowserSessionRecentVerificationAndOwner(t
 		{http.MethodPut, "/admin/billing/me/cash/preferences", false},
 		{http.MethodPost, "/admin/billing/me/purchases", false},
 		{http.MethodPost, "/admin/billing/me/subscriptions/550e8400-e29b-41d4-a716-446655440001/renewals", false},
+		{http.MethodPost, "/admin/billing/me/subscriptions/550e8400-e29b-41d4-a716-446655440001/refunds", false},
 	} {
 		for _, test := range []struct {
 			name, origin, site, role, code string

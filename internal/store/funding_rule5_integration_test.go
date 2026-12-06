@@ -436,6 +436,54 @@ func TestFundingRule5PostgresIntegration(t *testing.T) {
 		}
 	})
 
+	t.Run("restricted platform subscription can overdraw cash without a personal layer", func(t *testing.T) {
+		u, d, k := billingIntegrationPrincipal(t, ctx, s, "rule5-scope-overdraft-"+suffix)
+		platform := account(nil)
+		plan := platformPlan("Restricted overdraft", "1")
+		scope(plan, "", PlanProviderScopeSelected, platform)
+		subscription := buy(u, plan)
+		id := "rule5-scope-overdraft-" + suffix
+		if got := mustAdmit(u, d, k, id); !reflect.DeepEqual(got, []UpstreamAllocationGroup{layer(subscription.ID, platform)}) {
+			t.Fatalf("restricted platform layer = %+v", got)
+		}
+		complete(id, platform, 3)
+		if settled := settle(id); amounts(settled) != [3]string{"3.000000000000", "3.000000000000", "0.000000000000"} {
+			t.Fatalf("restricted platform settlement = %v", amounts(settled))
+		}
+		if got := balance(u); got != "-2.000000000000" {
+			t.Fatalf("buyer cash = %s, want -2", got)
+		}
+	})
+
+	t.Run("supplier overage does not consume another subscription covering the same account", func(t *testing.T) {
+		seller := globalUsageIntegrationUser(t, ctx, s, "rule5-seller-overdraft-"+suffix, UserRoleMember)
+		u, d, k := billingIntegrationPrincipal(t, ctx, s, "rule5-shared-seller-"+suffix)
+		upstream := account(&seller)
+		plan := sellerPlan(seller, "Overlapping seller", "3")
+		first := buy(u, plan)
+		second := buy(u, plan)
+		credit(u, "10")
+		if _, err := s.db.ExecContext(ctx, `UPDATE billing_subscriptions SET priority=2 WHERE id=$1`, second.ID); err != nil {
+			t.Fatal(err)
+		}
+		id := "rule5-shared-seller-" + suffix
+		if got := mustAdmit(u, d, k, id); len(got) != 3 || got[0].GroupID != first.ID || got[1].GroupID != second.ID {
+			t.Fatalf("overlapping seller layers = %+v", got)
+		}
+		complete(id, upstream, 5)
+		if settled := settle(id); amounts(settled) != [3]string{"5.000000000000", "3.000000000000", "2.000000000000"} {
+			t.Fatalf("overlapping seller settlement = %v", amounts(settled))
+		}
+		var remaining string
+		if err := s.db.QueryRowContext(ctx, `SELECT remaining_usd::text FROM billing_subscription_periods WHERE id=$1`, second.PeriodID).
+			Scan(&remaining); err != nil || remaining != "3.000000000000" {
+			t.Fatalf("second seller subscription = %s, error = %v", remaining, err)
+		}
+		if got := balance(u); got != "10.000000000000" {
+			t.Fatalf("buyer cash = %s, want 10", got)
+		}
+	})
+
 	t.Run("seller plan pays only for seller accounts and never touches cash", func(t *testing.T) {
 		seller := globalUsageIntegrationUser(t, ctx, s, "rule5-seller-"+suffix, UserRoleMember)
 		u, d, k := billingIntegrationPrincipal(t, ctx, s, "rule5-buyer-"+suffix)

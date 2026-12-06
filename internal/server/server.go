@@ -65,6 +65,7 @@ type Server struct {
 	modelMultiplierRepo     modelMultiplierRepository
 	modelPriceRepo          modelPriceRepository
 	billingPlanRepo         billingPlanRepository
+	billingRefundRepo       billingRefundRepository
 	billingChannelRepo      billingChannelRepository
 	officialDiscountRepo    officialDiscountRepository
 	planScopeRepo           planScopeRepository
@@ -285,6 +286,8 @@ func (s *Server) routes() {
 	s.planPurchaseRoutes()
 	s.mux.Handle("POST /admin/billing/me/purchases", s.browserOrigin(s.requireRecentVerification(http.HandlerFunc(s.purchaseBillingPlan))))
 	s.mux.Handle("POST /admin/billing/me/subscriptions/{subscription_id}/renewals", s.browserOrigin(s.requireRecentVerification(http.HandlerFunc(s.renewBillingSubscription))))
+	s.mux.Handle("GET /admin/billing/me/subscriptions/{subscription_id}/refunds", s.requireSession(http.HandlerFunc(s.quoteBillingSubscriptionRefund)))
+	s.mux.Handle("POST /admin/billing/me/subscriptions/{subscription_id}/refunds", s.browserOrigin(s.requireRecentVerification(http.HandlerFunc(s.refundBillingSubscription))))
 	s.mux.Handle("PUT /admin/billing/me/subscriptions/{subscription_id}/preferences", s.browserOrigin(s.requireRecentVerification(http.HandlerFunc(s.setBillingSubscriptionPreferences))))
 	s.mux.Handle("PUT /admin/billing/me/cash/preferences", s.browserOrigin(s.requireRecentVerification(http.HandlerFunc(s.setBillingCashPreferences))))
 	s.mux.Handle("PUT /admin/billing/me/groups/{group_id}/preferences", s.browserOrigin(s.requireRecentVerification(http.HandlerFunc(s.setMyGroupPreference))))

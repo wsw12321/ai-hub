@@ -147,14 +147,14 @@ func TestGroupPriorityBillingPostgresIntegration(t *testing.T) {
 		settle(r, "0", "1", "0")
 	})
 
-	t.Run("group boundary and insufficient accepted funding record uncovered cost", func(t *testing.T) {
+	t.Run("group boundary and insufficient accepted cash create debt", func(t *testing.T) {
 		g := create("Group boundary", "5", nil)
 		u, d, k := billingIntegrationPrincipal(t, ctx, s, "priority-boundary-"+suffix)
 		add(g, u)
 		credit(u, "3")
 		r := complete(u, d, k, "boundary", 1, 10)
-		settle(r, "5", "3", "2")
-		billingIntegrationAssertAllocations(t, ctx, s, r.RequestID, []string{"group", "cash"}, []string{"5.000000000000", "3.000000000000"})
+		settle(r, "5", "5", "0")
+		billingIntegrationAssertAllocations(t, ctx, s, r.RequestID, []string{"group", "cash", "cash"}, []string{"5.000000000000", "3.000000000000", "2.000000000000"})
 		if got := get(g); got.UsedUSD != "5.000000000000" || got.RemainingUSD != "0.000000000000" {
 			t.Fatalf("group boundary exceeded = %+v", got)
 		}

@@ -243,16 +243,42 @@ func prepareInformationCandidates(ctx context.Context, tx *sql.Tx, cutoff time.T
 	if err != nil {
 		return err
 	}
-	if !marketplace {
-		_, err = tx.ExecContext(ctx, `CREATE TEMP TABLE info_sales ON COMMIT DROP AS SELECT NULL::bigint id WHERE false`)
-		return mapDBError("prepare information cleanup sales", err)
+	var refunds bool
+	if err := tx.QueryRowContext(ctx, `SELECT to_regclass('billing_subscription_refunds') IS NOT NULL`).Scan(&refunds); err != nil {
+		return mapDBError("detect refund history", err)
 	}
-	_, err = tx.ExecContext(ctx, `CREATE TEMP TABLE info_sales ON COMMIT DROP AS SELECT m.id FROM marketplace_sales m
-		WHERE m.created_at < $1
-		AND (m.buyer_ledger_entry_id IS NULL OR m.buyer_ledger_entry_id IN (SELECT id FROM info_ledger))
-		AND (m.seller_ledger_entry_id IS NULL OR m.seller_ledger_entry_id IN (SELECT id FROM info_ledger))
-		ORDER BY m.id LIMIT $2`, cutoff, limit)
-	return mapDBError("prepare information cleanup sales", err)
+	if !marketplace {
+		if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE info_sales ON COMMIT DROP AS SELECT NULL::bigint id WHERE false`); err != nil {
+			return mapDBError("prepare information cleanup sales", err)
+		}
+	} else {
+		protect := ""
+		if refunds {
+			protect = ` AND NOT EXISTS (
+				SELECT 1 FROM billing_subscription_entitlements e JOIN billing_subscriptions s ON s.id=e.subscription_id
+				WHERE e.purchase_sale_id=m.id AND s.enabled AND e.superseded_at IS NULL AND e.ends_at>now())
+			AND NOT EXISTS (SELECT 1 FROM billing_subscription_refunds r WHERE r.purchase_sale_id=m.id AND r.created_at >= $1)`
+		}
+		if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE info_sales ON COMMIT DROP AS SELECT m.id FROM marketplace_sales m
+			WHERE m.created_at < $1
+			AND (m.buyer_ledger_entry_id IS NULL OR m.buyer_ledger_entry_id IN (SELECT id FROM info_ledger))
+			AND (m.seller_ledger_entry_id IS NULL OR m.seller_ledger_entry_id IN (SELECT id FROM info_ledger))`+protect+
+			` ORDER BY m.id LIMIT $2`, cutoff, limit); err != nil {
+			return mapDBError("prepare information cleanup sales", err)
+		}
+	}
+	if refunds {
+		_, err = tx.ExecContext(ctx, `CREATE TEMP TABLE info_refunds ON COMMIT DROP AS
+			(SELECT operation_id,entitlement_id FROM billing_subscription_refunds
+			 WHERE created_at < $1 AND purchase_sale_id IS NULL ORDER BY created_at LIMIT $2)
+			UNION ALL
+			SELECT operation_id,entitlement_id FROM billing_subscription_refunds
+			WHERE purchase_sale_id IN (SELECT id FROM info_sales)`, cutoff, limit)
+	} else {
+		_, err = tx.ExecContext(ctx, `CREATE TEMP TABLE info_refunds ON COMMIT DROP AS
+			SELECT NULL::uuid operation_id,NULL::uuid entitlement_id WHERE false`)
+	}
+	return mapDBError("prepare information cleanup refunds", err)
 }
 
 var informationCandidateQueries = map[string]string{
@@ -267,6 +293,7 @@ var informationCandidateQueries = map[string]string{
 	"billing_subscription_periods":             `SELECT count(*) FROM info_periods`,
 	"billing_subscriptions":                    `SELECT count(*) FROM info_subscriptions`,
 	"marketplace_sales":                        `SELECT count(*) FROM info_sales`,
+	"billing_subscription_refunds":             `SELECT count(*) FROM info_refunds`,
 }
 
 const informationBillingAuditKinds = `('billing.rate_updated','billing.model_multiplier_updated','billing.model_price_updated',
@@ -274,7 +301,7 @@ const informationBillingAuditKinds = `('billing.rate_updated','billing.model_mul
 	'billing.plan_create','billing.plan_update','billing.plan_delete','billing.plan_purchase','billing.plan_renewal',
 	'billing.subscription_preferences','billing.cash_preferences','billing.cash_models_updated',
 	'billing.channel_create','billing.channel_update','billing.channel_delete',
-	'billing.official_discount_updated')`
+	'billing.official_discount_updated','billing.plan_refund')`
 
 func informationReportTx(ctx context.Context, tx *sql.Tx, cutoff time.Time, report *InformationCleanupReport) error {
 	for table, query := range informationCandidateQueries {
@@ -314,6 +341,14 @@ func informationReportTx(ctx context.Context, tx *sql.Tx, cutoff time.Time, repo
 	}
 	if marketplace {
 		retainedQueries["marketplace_sales"] = `SELECT count(*) FROM marketplace_sales WHERE created_at < $1 AND id NOT IN (SELECT id FROM info_sales)`
+	}
+	var refunds bool
+	if err := tx.QueryRowContext(ctx, `SELECT to_regclass('billing_subscription_refunds') IS NOT NULL`).Scan(&refunds); err != nil {
+		return mapDBError("detect refund history", err)
+	}
+	if refunds {
+		retainedQueries["billing_subscription_refunds"] = `SELECT count(*) FROM billing_subscription_refunds
+			WHERE created_at < $1 AND (operation_id,entitlement_id) NOT IN (SELECT operation_id,entitlement_id FROM info_refunds)`
 	}
 	for table, query := range retainedQueries {
 		var count int64

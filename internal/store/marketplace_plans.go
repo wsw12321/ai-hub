@@ -661,32 +661,39 @@ func commissionAmounts(gross, rate string) (commission, net string, err error) {
 // MarketplaceSale is one seller plan sale. BuyerUserID is never shown to the
 // seller, who sees BuyerNumber, and BuyerName only while the Owner allows it.
 type MarketplaceSale struct {
-	ID             int64     `json:"id"`
-	Kind           string    `json:"kind"`
-	PlanID         string    `json:"plan_id"`
-	PlanName       string    `json:"plan_name"`
-	PlanVersion    int64     `json:"plan_version"`
-	SellerUserID   string    `json:"seller_user_id,omitempty"`
-	SellerName     string    `json:"seller_name,omitempty"`
-	BuyerUserID    string    `json:"buyer_user_id,omitempty"`
-	BuyerName      string    `json:"buyer_name,omitempty"`
-	BuyerNumber    int       `json:"buyer_number"`
-	PeriodCount    int       `json:"period_count"`
-	Quantity       int       `json:"quantity"`
-	GrossUSD       string    `json:"gross_usd"`
-	CommissionRate string    `json:"commission_rate"`
-	CommissionUSD  string    `json:"commission_usd"`
-	NetUSD         string    `json:"net_usd"`
-	CreatedAt      time.Time `json:"created_at"`
+	ID                  int64     `json:"id"`
+	Kind                string    `json:"kind"`
+	PlanID              string    `json:"plan_id"`
+	PlanName            string    `json:"plan_name"`
+	PlanVersion         int64     `json:"plan_version"`
+	SellerUserID        string    `json:"seller_user_id,omitempty"`
+	SellerName          string    `json:"seller_name,omitempty"`
+	BuyerUserID         string    `json:"buyer_user_id,omitempty"`
+	BuyerName           string    `json:"buyer_name,omitempty"`
+	BuyerNumber         int       `json:"buyer_number"`
+	PeriodCount         int       `json:"period_count"`
+	Quantity            int       `json:"quantity"`
+	GrossUSD            string    `json:"gross_usd"`
+	CommissionRate      string    `json:"commission_rate"`
+	CommissionUSD       string    `json:"commission_usd"`
+	NetUSD              string    `json:"net_usd"`
+	CreatedAt           time.Time `json:"created_at"`
+	RefundedPeriodCount int64     `json:"refunded_period_count"`
+	BuyerRefundUSD      string    `json:"buyer_refund_usd"`
+	SellerRefundUSD     string    `json:"seller_refund_usd"`
+	ActualNetUSD        string    `json:"actual_net_usd"`
 }
 
 // MarketplaceSalesSummary totals sales.
 type MarketplaceSalesSummary struct {
-	Count         int64  `json:"count"`
-	GrossUSD      string `json:"gross_usd"`
-	CommissionUSD string `json:"commission_usd"`
-	NetUSD        string `json:"net_usd"`
-	Buyers        int64  `json:"buyers"`
+	Count           int64  `json:"count"`
+	GrossUSD        string `json:"gross_usd"`
+	CommissionUSD   string `json:"commission_usd"`
+	NetUSD          string `json:"net_usd"`
+	Buyers          int64  `json:"buyers"`
+	BuyerRefundUSD  string `json:"buyer_refund_usd"`
+	SellerRefundUSD string `json:"seller_refund_usd"`
+	ActualNetUSD    string `json:"actual_net_usd"`
 }
 
 type MarketplaceSales struct {
@@ -721,15 +728,13 @@ func recordPlanSaleTx(ctx context.Context, tx *sql.Tx, params BillingWriteParams
 		return sale, mapDBError("number plan buyer", err)
 	}
 	sale = MarketplaceSale{Kind: kind, PlanID: plan.ID, PlanName: plan.Name, PlanVersion: plan.Version, BuyerNumber: buyerNumber,
-		PeriodCount: count, Quantity: quantity, GrossUSD: gross, CommissionRate: rate, CommissionUSD: commission, NetUSD: net, CreatedAt: params.At}
+		PeriodCount: count, Quantity: quantity, GrossUSD: gross, CommissionRate: rate, CommissionUSD: commission, NetUSD: net, CreatedAt: params.At,
+		BuyerRefundUSD: "0.000000000000", SellerRefundUSD: "0.000000000000", ActualNetUSD: net}
 	var sellerEntry any
 	if billingPositive(net) {
-		var balance string
-		var sequence int64
-		if err := tx.QueryRowContext(ctx, `UPDATE billing_accounts SET balance_usd = balance_usd + $2::numeric,
-				next_cash_lot_sequence = next_cash_lot_sequence + 1, updated_at = $3
-			WHERE user_id = $1 RETURNING balance_usd::text, next_cash_lot_sequence - 1`, seller, net, params.At).Scan(&balance, &sequence); err != nil {
-			return sale, mapDBError("credit seller balance", err)
+		balance, sequence, lotRemaining, err := creditBillingCashTx(ctx, tx, seller, net, params.At)
+		if err != nil {
+			return sale, err
 		}
 		snapshot, err := json.Marshal(map[string]any{"sale": sale})
 		if err != nil {
@@ -744,10 +749,8 @@ func recordPlanSaleTx(ctx context.Context, tx *sql.Tx, params BillingWriteParams
 			seller, net, balance, "套餐销售收入："+plan.Name, params.At, snapshot).Scan(&entryID); err != nil {
 			return sale, mapDBError("record plan sale income", err)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO billing_cash_credit_lots
-				(user_id, lot_sequence, source_ledger_entry_id, original_usd, remaining_usd, created_at)
-			VALUES ($1,$2,$3,$4::numeric,$4::numeric,$5)`, seller, sequence, entryID, net, params.At); err != nil {
-			return sale, mapDBError("create plan sale credit lot", err)
+		if err := insertBillingCashLotTx(ctx, tx, seller, sequence, entryID, net, lotRemaining, params.At); err != nil {
+			return sale, err
 		}
 		sellerEntry = entryID
 	}
@@ -772,6 +775,13 @@ const marketplaceSaleColumns = `m.id, m.kind, m.plan_id::text, p.name, m.plan_ve
 
 const marketplaceSaleJoins = ` FROM marketplace_sales m JOIN billing_plans p ON p.id = m.plan_id
 	JOIN users su ON su.id = m.seller_user_id JOIN users bu ON bu.id = m.buyer_user_id`
+
+const marketplaceRefundTotalsJoin = ` LEFT JOIN LATERAL (
+	SELECT COALESCE(sum(period_count),0) AS periods,
+		COALESCE(sum(buyer_refund_usd),0::numeric(30,12)) AS buyer_refund,
+		COALESCE(sum(seller_clawback_usd),0::numeric(30,12)) AS seller_refund
+	FROM billing_subscription_refunds WHERE purchase_sale_id=m.id
+) refund ON true`
 
 // SellerSales lists a seller's sales, newest first, with totals. The buyer is
 // the per-seller buyer number, plus the buyer's display name only while the
@@ -815,32 +825,45 @@ func (s *Store) marketplaceSales(ctx context.Context, where string, args []any, 
 		return MarketplaceSales{}, fmt.Errorf("%w: invalid sales page", ErrInvalid)
 	}
 	result := MarketplaceSales{Sales: []MarketplaceSale{}}
+	err := s.withTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}, func(tx *sql.Tx) error {
+		return readMarketplaceSalesTx(ctx, tx, &result, where, args, limit, offset)
+	})
+	return result, err
+}
+
+func readMarketplaceSalesTx(ctx context.Context, tx *sql.Tx, result *MarketplaceSales, where string, args []any, limit, offset int) error {
 	// #nosec G202 -- callers pass fixed predicates over placeholder names; values are bound parameters.
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*), COALESCE(sum(m.gross_usd),0)::numeric(30,12)::text,
-			COALESCE(sum(m.commission_usd),0)::numeric(30,12)::text, COALESCE(sum(m.net_usd),0)::numeric(30,12)::text,
-			count(DISTINCT m.buyer_user_id) FROM marketplace_sales m WHERE `+where, args...).Scan(
-		&result.Summary.Count, &result.Summary.GrossUSD, &result.Summary.CommissionUSD, &result.Summary.NetUSD, &result.Summary.Buyers); err != nil {
-		return result, mapDBError("summarize marketplace sales", err)
+	if err := tx.QueryRowContext(ctx, `SELECT count(*), COALESCE(sum(m.gross_usd),0::numeric(30,12))::text,
+			COALESCE(sum(m.commission_usd),0::numeric(30,12))::text, COALESCE(sum(m.net_usd),0::numeric(30,12))::text,
+			count(DISTINCT m.buyer_user_id), COALESCE(sum(refund.buyer_refund),0::numeric(30,12))::text,
+			COALESCE(sum(refund.seller_refund),0::numeric(30,12))::text,
+			COALESCE(sum(m.net_usd-refund.seller_refund),0::numeric(30,12))::text
+			FROM marketplace_sales m`+marketplaceRefundTotalsJoin+` WHERE `+where, args...).Scan(
+		&result.Summary.Count, &result.Summary.GrossUSD, &result.Summary.CommissionUSD, &result.Summary.NetUSD, &result.Summary.Buyers,
+		&result.Summary.BuyerRefundUSD, &result.Summary.SellerRefundUSD, &result.Summary.ActualNetUSD); err != nil {
+		return mapDBError("summarize marketplace sales", err)
 	}
 	result.Total = result.Summary.Count
 	page := append(append([]any(nil), args...), limit, offset)
 	// #nosec G202 -- callers pass fixed predicates over placeholder names; values are bound parameters.
-	rows, err := s.db.QueryContext(ctx, `SELECT `+marketplaceSaleColumns+marketplaceSaleJoins+` WHERE `+where+
+	rows, err := tx.QueryContext(ctx, `SELECT `+marketplaceSaleColumns+`,refund.periods,refund.buyer_refund::text,
+		refund.seller_refund::text,(m.net_usd-refund.seller_refund)::text`+marketplaceSaleJoins+marketplaceRefundTotalsJoin+` WHERE `+where+
 		fmt.Sprintf(` ORDER BY m.created_at DESC, m.id DESC LIMIT $%d OFFSET $%d`, len(args)+1, len(args)+2), page...)
 	if err != nil {
-		return result, mapDBError("list marketplace sales", err)
+		return mapDBError("list marketplace sales", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var sale MarketplaceSale
 		if err := rows.Scan(&sale.ID, &sale.Kind, &sale.PlanID, &sale.PlanName, &sale.PlanVersion, &sale.SellerUserID,
 			&sale.SellerName, &sale.BuyerUserID, &sale.BuyerName, &sale.BuyerNumber, &sale.PeriodCount, &sale.Quantity, &sale.GrossUSD,
-			&sale.CommissionRate, &sale.CommissionUSD, &sale.NetUSD, &sale.CreatedAt); err != nil {
-			return result, fmt.Errorf("scan marketplace sale: %w", err)
+			&sale.CommissionRate, &sale.CommissionUSD, &sale.NetUSD, &sale.CreatedAt, &sale.RefundedPeriodCount,
+			&sale.BuyerRefundUSD, &sale.SellerRefundUSD, &sale.ActualNetUSD); err != nil {
+			return fmt.Errorf("scan marketplace sale: %w", err)
 		}
 		result.Sales = append(result.Sales, sale)
 	}
-	return result, rows.Err()
+	return rows.Err()
 }
 
 // SellerPlanAccountUsage is one account's usage paid by a plan's

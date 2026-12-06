@@ -244,6 +244,7 @@ type BillingReservation struct {
 	WeekPeriodID                     *string                `json:"week_period_id,omitempty"`
 	MonthPeriodID                    *string                `json:"month_period_id,omitempty"`
 	CashLotCutoff                    *int64                 `json:"cash_lot_cutoff,omitempty"`
+	CashOverdraftAllowed             *bool                  `json:"-"`
 	State                            string                 `json:"state"`
 	ActualInputTokens                *int64                 `json:"actual_input_tokens,omitempty"`
 	ActualCachedInputTokens          *int64                 `json:"actual_cached_input_tokens,omitempty"`
@@ -418,7 +419,7 @@ func scanBillingReservation(row rowScanner) (BillingReservation, error) {
 		&outputTokens, &actualCost, &charged, &uncovered, &value.CreatedAt, &value.SettledAt, &groupID, &groupPeriodID, &value.PricingMultiplier,
 		&value.FundingRuleVersion, &groupCharged, &personalCharged,
 		&value.ActualCacheWrite5mTokens, &value.ActualCacheWrite1hTokens, &value.ActualCacheWriteTTLPresent,
-		&value.AppliedCacheWrite5mUSDPerMillion, &value.AppliedCacheWrite1hUSDPerMillion, &fundingSnapshot)
+		&value.AppliedCacheWrite5mUSDPerMillion, &value.AppliedCacheWrite1hUSDPerMillion, &fundingSnapshot, &value.CashOverdraftAllowed)
 	if err == nil {
 		value.OrderedFundingSources, err = decodeBillingFundingSources(fundingSnapshot)
 	}
@@ -472,7 +473,8 @@ const billingReservationColumns = `request_id, user_id, api_key_id, requested_mo
 	uncovered_usd::text, created_at, settled_at, group_id, group_period_id, pricing_multiplier::text,
 	funding_rule_version, group_charged_usd::text, personal_charged_usd::text,
 	actual_cache_write_5m_tokens, actual_cache_write_1h_tokens, actual_cache_write_ttl_present,
-	applied_cache_write_5m_usd_per_million::text, applied_cache_write_1h_usd_per_million::text, ordered_funding_sources`
+	applied_cache_write_5m_usd_per_million::text, applied_cache_write_1h_usd_per_million::text, ordered_funding_sources,
+	(to_jsonb(billing_reservations)->>'cash_overdraft_allowed')::boolean`
 
 func (s *Store) ReserveBilling(ctx context.Context, params BillingReservationParams) (BillingReservation, error) {
 	if params.Now.IsZero() {
@@ -556,12 +558,15 @@ func reserveBillingTx(ctx context.Context, tx *sql.Tx, params BillingReservation
 	var balance string
 	var nextSequence int64
 	var cashPriority int
+	var debtSchema bool
 	var disabled BillingSourceDisabled
 	if err := tx.QueryRowContext(ctx, `
 		SELECT balance_usd::text, next_cash_lot_sequence,
-			day_source_disabled, week_source_disabled, month_source_disabled, cash_source_disabled, cash_priority
+			day_source_disabled, week_source_disabled, month_source_disabled, cash_source_disabled, cash_priority,
+			EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='billing_reservations'::regclass
+				AND attname='cash_overdraft_allowed' AND NOT attisdropped)
 		FROM billing_accounts WHERE user_id = $1 FOR UPDATE`, params.UserID,
-	).Scan(&balance, &nextSequence, &disabled.Day, &disabled.Week, &disabled.Month, &disabled.Cash, &cashPriority); err != nil {
+	).Scan(&balance, &nextSequence, &disabled.Day, &disabled.Week, &disabled.Month, &disabled.Cash, &cashPriority, &debtSchema); err != nil {
 		return BillingReservation{}, mapDBError("lock billing account", err)
 	}
 	groups, group, err := userFundingGroupsTx(ctx, tx, params.UserID, params.Now, params.Model)
@@ -572,7 +577,14 @@ func reserveBillingTx(ctx context.Context, tx *sql.Tx, params BillingReservation
 		return BillingReservation{}, err
 	}
 	var cashCutoff *int64
-	if !disabled.Cash && billingPositive(balance) {
+	cashAllowed := false
+	if !disabled.Cash && (debtSchema || billingPositive(balance)) {
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT CASE WHEN models_initialized THEN model_ids ?| $1::text[] ELSE false END
+			FROM billing_settings WHERE singleton),false)`, config.ModelScopeKeys(params.Model)).Scan(&cashAllowed); err != nil {
+			return BillingReservation{}, mapDBError("read cash model scope", err)
+		}
+	}
+	if cashAllowed && billingPositive(balance) {
 		cutoff := nextSequence - 1
 		if cutoff > 0 {
 			cashCutoff = &cutoff
@@ -657,7 +669,7 @@ func reserveBillingTx(ctx context.Context, tx *sql.Tx, params BillingReservation
 	if err != nil {
 		return BillingReservation{}, err
 	}
-	channelColumn, channelValue := "", ""
+	extraColumns, extraValues := "", ""
 	args := []any{
 		params.RequestID, params.UserID, params.APIKeyID, params.Model,
 		valueOrNil(params.InputUSDPerMillion), valueOrNil(params.CachedInputUSDPerMillion),
@@ -672,19 +684,24 @@ func reserveBillingTx(ctx context.Context, tx *sql.Tx, params BillingReservation
 		if err != nil {
 			return BillingReservation{}, err
 		}
-		channelColumn, channelValue = ", channel_snapshot", ", $25::jsonb"
+		extraColumns, extraValues = ", channel_snapshot", ", $25::jsonb"
 		args = append(args, channelSnapshot)
 	}
-	// #nosec G202 -- channel fragments are fixed SQL; every value is a bound parameter.
+	if debtSchema {
+		extraColumns += ", cash_overdraft_allowed"
+		args = append(args, cashAllowed)
+		extraValues += fmt.Sprintf(", $%d", len(args))
+	}
+	// #nosec G202 -- the optional columns are fixed SQL; every value is bound.
 	reservation, err := scanBillingReservation(tx.QueryRowContext(ctx, `
 		INSERT INTO billing_reservations
 			(request_id, user_id, api_key_id, requested_model,
 			 input_usd_per_million, cached_input_usd_per_million, output_usd_per_million,
 			 pricing_rule_version, billing_mode, pricing_catalog_as_of, pricing_model,
 			 pricing_snapshot, cache_write_mode, requested_service_tier,
-			 day_period_id, week_period_id, month_period_id, cash_lot_cutoff, created_at, group_id, group_period_id, pricing_multiplier, funding_rule_version, ordered_funding_sources`+channelColumn+`)
+			 day_period_id, week_period_id, month_period_id, cash_lot_cutoff, created_at, group_id, group_period_id, pricing_multiplier, funding_rule_version, ordered_funding_sources`+extraColumns+`)
 		VALUES ($1,$2,$3,$4,$5::numeric,$6::numeric,$7::numeric,$8,$9,$10::date,$11,
-			$12::jsonb,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22::numeric,$24,$23::jsonb`+channelValue+`)
+			$12::jsonb,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22::numeric,$24,$23::jsonb`+extraValues+`)
 		RETURNING `+billingReservationColumns, args...))
 	if err != nil {
 		return BillingReservation{}, mapDBError("insert billing reservation", err)
@@ -1329,15 +1346,9 @@ func (s *Store) RechargeUser(ctx context.Context, params RechargeUserParams) (Bi
 		if !billingPositive(usd) {
 			return fmt.Errorf("%w: recharge rounds to zero USD", ErrInvalid)
 		}
-		var balance string
-		var sequence int64
-		if err := tx.QueryRowContext(ctx, `
-			UPDATE billing_accounts SET balance_usd = balance_usd + $2::numeric,
-				next_cash_lot_sequence = next_cash_lot_sequence + 1, updated_at = $3
-			WHERE user_id = $1
-			RETURNING balance_usd::text, next_cash_lot_sequence - 1`,
-			params.UserID, usd, params.At).Scan(&balance, &sequence); err != nil {
-			return mapDBError("credit recharge balance", err)
+		balance, sequence, lotRemaining, err := creditBillingCashTx(ctx, tx, params.UserID, usd, params.At)
+		if err != nil {
+			return err
 		}
 		entry, err = scanBillingLedgerEntry(tx.QueryRowContext(ctx, `
 			INSERT INTO billing_ledger_entries
@@ -1352,13 +1363,8 @@ func (s *Store) RechargeUser(ctx context.Context, params RechargeUserParams) (Bi
 		if err != nil {
 			return mapDBError("record recharge ledger", err)
 		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO billing_cash_credit_lots
-				(user_id, lot_sequence, source_ledger_entry_id, original_usd,
-				 remaining_usd, created_at)
-			VALUES ($1,$2,$3,$4::numeric,$4::numeric,$5)`,
-			params.UserID, sequence, entry.ID, usd, params.At); err != nil {
-			return mapDBError("create recharge credit lot", err)
+		if err := insertBillingCashLotTx(ctx, tx, params.UserID, sequence, entry.ID, usd, lotRemaining, params.At); err != nil {
+			return err
 		}
 		if err := finishBillingOperationTx(ctx, tx, params.OperationID, entry.ID); err != nil {
 			return err
@@ -1401,85 +1407,20 @@ func (s *Store) AdjustUserBalance(ctx context.Context, params AdjustUserBalanceP
 			entry, err = replayBillingLedgerTx(ctx, tx, *replayID)
 			return err
 		}
-		var oldBalance string
-		var nextSequence int64
-		if err := tx.QueryRowContext(ctx, `SELECT balance_usd::text,
-			next_cash_lot_sequence FROM billing_accounts WHERE user_id = $1`,
-			params.UserID).Scan(&oldBalance, &nextSequence); err != nil {
-			return mapDBError("lock adjustment account", err)
-		}
-		newBalance, err := billingAdd(oldBalance, amount)
-		if err != nil {
-			return err
-		}
-		newValue, err := billingRat(newBalance)
-		if err != nil {
-			return err
-		}
-		if newValue.Sign() < 0 {
-			return &InsufficientFundsError{}
-		}
 		positive := billingPositive(amount)
-		if !positive {
-			needed, err := billingSubtract("0", amount)
-			if err != nil {
-				return err
-			}
-			rows, err := tx.QueryContext(ctx, `SELECT id, remaining_usd::text
-				FROM billing_cash_credit_lots WHERE user_id = $1 AND remaining_usd > 0
-				ORDER BY lot_sequence FOR UPDATE`, params.UserID)
-			if err != nil {
-				return mapDBError("lock adjustment credit lots", err)
-			}
-			type adjustmentLot struct {
-				id        int64
-				remaining string
-			}
-			var lots []adjustmentLot
-			for rows.Next() {
-				var lot adjustmentLot
-				if err := rows.Scan(&lot.id, &lot.remaining); err != nil {
-					_ = rows.Close()
-					return fmt.Errorf("scan adjustment credit lot: %w", err)
-				}
-				lots = append(lots, lot)
-			}
-			if err := rows.Close(); err != nil {
-				return fmt.Errorf("close adjustment credit lots: %w", err)
-			}
-			if err := rows.Err(); err != nil {
-				return fmt.Errorf("iterate adjustment credit lots: %w", err)
-			}
-			for _, lot := range lots {
-				if !billingPositive(needed) {
-					break
-				}
-				deduction, err := billingMin(lot.remaining, needed)
-				if err != nil {
-					return err
-				}
-				if _, err := tx.ExecContext(ctx, `UPDATE billing_cash_credit_lots
-					SET remaining_usd = remaining_usd - $2::numeric WHERE id = $1`,
-					lot.id, deduction); err != nil {
-					return mapDBError("debit adjustment credit lot", err)
-				}
-				needed, err = billingSubtract(needed, deduction)
-				if err != nil {
-					return err
-				}
-			}
-			if billingPositive(needed) {
-				return fmt.Errorf("cash lots do not reconcile with account: %w", ErrConflict)
-			}
-		}
-		sequence := nextSequence
+		var newBalance, lotRemaining string
+		var sequence int64
 		if positive {
-			nextSequence++
+			newBalance, sequence, lotRemaining, err = creditBillingCashTx(ctx, tx, params.UserID, amount, params.At)
+		} else {
+			needed, subtractErr := billingSubtract("0", amount)
+			if subtractErr != nil {
+				return subtractErr
+			}
+			newBalance, err = debitBillingCashTx(ctx, tx, params.UserID, needed, params.At)
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE billing_accounts SET
-			balance_usd = $2::numeric, next_cash_lot_sequence = $3, updated_at = $4
-			WHERE user_id = $1`, params.UserID, newBalance, nextSequence, params.At); err != nil {
-			return mapDBError("update adjusted balance", err)
+		if err != nil {
+			return err
 		}
 		entry, err = scanBillingLedgerEntry(tx.QueryRowContext(ctx, `
 			INSERT INTO billing_ledger_entries
@@ -1493,11 +1434,8 @@ func (s *Store) AdjustUserBalance(ctx context.Context, params AdjustUserBalanceP
 			return mapDBError("record adjustment ledger", err)
 		}
 		if positive {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO billing_cash_credit_lots
-				(user_id, lot_sequence, source_ledger_entry_id, original_usd,
-				 remaining_usd, created_at) VALUES ($1,$2,$3,$4::numeric,$4::numeric,$5)`,
-				params.UserID, sequence, entry.ID, amount, params.At); err != nil {
-				return mapDBError("create adjustment credit lot", err)
+			if err := insertBillingCashLotTx(ctx, tx, params.UserID, sequence, entry.ID, amount, lotRemaining, params.At); err != nil {
+				return err
 			}
 		}
 		if err := finishBillingOperationTx(ctx, tx, params.OperationID, entry.ID); err != nil {
@@ -2107,6 +2045,7 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 	var personalLayer bool
 	var layerAccount string
 	var rule5 rule5Settlement
+	var supplierSettlement bool
 	layered := pre.FundingRuleVersion == 4 || pre.FundingRuleVersion == 5
 	if layered && pre.State == "reserved" {
 		planScopes, err := planScopeSchemaTx(ctx, tx)
@@ -2129,6 +2068,9 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 				return BillingReservation{}, err
 			}
 			rule5 = rule5SettlementCandidates(layers, layerAccount, tenant)
+			if pre.CashOverdraftAllowed != nil {
+				rule5, supplierSettlement = rule5.supplierSettlement()
+			}
 			layerCandidates = rule5.groups
 		} else {
 			layerCandidates, personalLayer, _ = settlementLayerCandidates(layers, layerAccount)
@@ -2335,6 +2277,13 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 		// A member's account never draws on personal funds.
 		sources = nil
 	}
+	// A cash source, including cash at the head of the user's priority order,
+	// retains its admission-bound lots. Any uncovered remainder goes to cash
+	// after the other eligible sources have paid their shares.
+	canOverdraw := false
+	if reservation.CashOverdraftAllowed != nil && *reservation.CashOverdraftAllowed && !supplierSettlement {
+		canOverdraw = len(sources) > 0 || len(rule5.subscriptions) > 0
+	}
 	cashCharged := "0.000000000000"
 	for _, source := range sources {
 		if costRemaining.Sign() == 0 {
@@ -2441,6 +2390,25 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 	if err != nil {
 		return BillingReservation{}, fmt.Errorf("calculate uncovered request cost: %w", err)
 	}
+	allocatedCash := cashCharged
+	if canOverdraw && billingPositive(remaining) {
+		allocationOrder++
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO billing_charge_allocations
+				(request_id, allocation_order, source_type, amount_usd, created_at)
+			VALUES ($1,$2,'cash',$3::numeric,$4)`, requestID, allocationOrder, remaining, at); err != nil {
+			return BillingReservation{}, mapDBError("record cash overdraft allocation", err)
+		}
+		cashCharged, err = billingAdd(cashCharged, remaining)
+		if err != nil {
+			return BillingReservation{}, err
+		}
+		charged, err = billingAdd(charged, remaining)
+		if err != nil {
+			return BillingReservation{}, err
+		}
+		remaining = "0.000000000000"
+	}
 	cost, err := billingAdd(charged, remaining)
 	if err != nil {
 		return BillingReservation{}, err
@@ -2449,16 +2417,13 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 		// The user's own account: the cost is recorded, nothing is owed.
 		remaining = "0.000000000000"
 	}
-	var balanceAfter string
 	personalCharged, err := billingSubtract(charged, groupCharged)
 	if err != nil {
 		return BillingReservation{}, err
 	}
-	if err := tx.QueryRowContext(ctx, `
-		UPDATE billing_accounts SET balance_usd = balance_usd - $2::numeric, updated_at = $3
-		WHERE user_id = $1 AND balance_usd >= $2::numeric
-		RETURNING balance_usd::text`, reservation.UserID, cashCharged, at).Scan(&balanceAfter); err != nil {
-		return BillingReservation{}, mapDBError("debit billing account", err)
+	balanceAfter, err := debitBillingCashWithAllocationsTx(ctx, tx, reservation.UserID, cashCharged, allocatedCash, at)
+	if err != nil {
+		return BillingReservation{}, err
 	}
 	var ledgerRequestedAt, ledgerActualModel, ledgerCacheWriteTokens any
 	var ledgerCacheWriteMode, ledgerRequestedTier, ledgerActualTier any

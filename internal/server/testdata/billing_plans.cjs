@@ -77,6 +77,7 @@ function dashboard(role = "member", sub = subscription) {
     return form;
   };
   const purchase = createForm("billing-purchase-form", ["quantity", "period_count", "amount_usd", "confirmed"], "billing-purchase-dialog");
+  const refund = createForm("billing-refund-form", ["confirmed"], "billing-refund-dialog");
   const editor = createForm("billing-plan-form", ["name", "pricing_mode", "price_usd", "tier", "period_days", "allowance_usd", "min_period_count", "purchase_limit", "active", "reason", "channel_id"], "billing-plan-dialog");
   for (const tier of ["day", "week", "month"]) {
     const form = createForm(`billing-subscription-${tier}`, ["quota_usd", "period_count", "reason"]);
@@ -94,6 +95,7 @@ function dashboard(role = "member", sub = subscription) {
     request: async (url, options) => {
       if (!options?.method) {
         reads.push(url);
+        if (url.endsWith("/refunds") && context.refundQuote) return context.refundQuote();
         if (url === "/admin/billing/channels") return {channels: [channel, customChannel]};
         // The catalog carries the official discount only when a test sets one.
         const catalog = {plans: [structuredClone(plan)]};
@@ -111,7 +113,7 @@ function dashboard(role = "member", sub = subscription) {
     billingDetail = {user: state.user, cash_balance_usd: "100", subscriptions: initialSub ? [initialSub] : []};
     billingPlans = [initialPlan]; const productionAPI = api; api = request; let refreshes = 0;
     refreshBillingPlanData = async () => { refreshes++; return true; }; notice = () => {}; loadFormModelPicker = () => {}; selectedPickerModels = () => ["gpt-a"];`);
-  return {run, context, writes, reads, confirmations, node, purchase, editor, discountForm,
+  return {run, context, writes, reads, confirmations, node, purchase, refund, editor, discountForm,
     controls: (selector) => root.querySelectorAll(selector),
     open: (kind = "purchase") => run(`openBillingPurchase(initialPlan, "${kind}", "${kind}" === "renewal" ? initialSub : null)`),
     confirm: () => { purchase.elements.confirmed.checked = true; },
@@ -321,10 +323,58 @@ test("owner viewing another user has no purchase or renewal actions", () => {
   page.run("billingUserID = 'other'; billingDetail.user = {id: 'other'}; renderBillingPlans(); renderBillingSubscriptions(billingDetail)");
   assert.equal(page.controls("[data-billing-buy]").length, 0);
   assert.equal(page.controls("[data-billing-renew]").length, 0);
+  assert.equal(page.controls("[data-billing-refund]").length, 0);
   assert.ok(page.controls("[data-billing-plan-edit]").length > 0);
   assert.match(page.node("billing-subscriptions").textContent, /套餐绑定有效，仅本人可续费/);
   assert.doesNotMatch(page.node("billing-subscriptions").textContent, /当前订阅不能续费/);
   page.open(); assert.equal(page.run("billingPurchaseDraft"), null);
+});
+
+const refundQuote = {subscription_id: "sub-one", quote_token: "a".repeat(64),
+  amount_usd: "28.000000000001", period_count: 3, config_version: 8,
+  periods: [
+    {first_period_number: 4, period_count: 1, ratio: "0.8", amount_usd: "8.000000000001", starts_at: "2099-01-01", ends_at: "2099-01-02"},
+    {first_period_number: 5, period_count: 2, ratio: "1", amount_usd: "20", starts_at: "2099-01-02", ends_at: "2099-01-04"},
+  ]};
+
+test("refund confirms the quoted periods and retries the original operation ID", async () => {
+  const page = dashboard();
+  page.context.refundQuote = async () => refundQuote;
+  page.run("renderBillingSubscriptions(billingDetail)");
+  assert.equal(page.controls("[data-billing-refund]").length, 1);
+  await page.run("openBillingRefund(initialSub)");
+  assert.deepEqual(page.reads, ["/admin/billing/me/subscriptions/sub-one/refunds"]);
+  assert.match(page.node("billing-refund-summary").textContent, /第 4 期 · 退款 80%.*第 5–6 期 · 退款 100%/s);
+  assert.match(page.node("billing-refund-summary").textContent, /US\$28\.000000000001/);
+  await assert.rejects(page.run("submitBillingRefund()"), /先核对/);
+  page.refund.elements.confirmed.checked = true;
+  page.context.response = async () => { throw Object.assign(new Error("lost response"), {network: true}); };
+  await page.run("submitBillingRefund()");
+  assert.deepEqual(JSON.parse(page.writes[0].body), {quote_token: refundQuote.quote_token, operation_id: "operation-1"});
+  assert.equal(page.node("billing-refund-submit").textContent, "重试原操作");
+  page.node("billing-refund-dialog").close();
+  page.run("resumeBillingPlanOperation()");
+  assert.equal(page.node("billing-refund-dialog").open, true);
+  page.context.response = async () => ({...refundQuote, balance_usd: "-0.123456789123", subscription: {...subscription, enabled: false}});
+  await page.run("submitBillingRefund()");
+  assert.deepEqual(page.writes[0], page.writes[1]);
+  assert.match(page.node("billing-refund-message").textContent, /退款成功.*-US\$0\.123456789123/);
+  assert.equal(page.run("refreshes"), 1);
+});
+
+test("a changed refund quote resets confirmation and requires a fresh preview", async () => {
+  const page = dashboard();
+  page.context.refundQuote = async () => refundQuote;
+  await page.run("openBillingRefund(initialSub)");
+  page.refund.elements.confirmed.checked = true;
+  page.context.response = async () => { throw Object.assign(new Error("金额已变化"), {status: 409, code: "billing_refund_changed"}); };
+  await page.run("submitBillingRefund()");
+  assert.equal(page.run("billingPlanOperation"), null);
+  assert.equal(page.node("billing-refund-dialog").open, false);
+  assert.match(page.node("billing-refund-message").textContent, /重新获取报价/);
+  await page.run("openBillingRefund(initialSub)");
+  assert.equal(page.refund.elements.confirmed.checked, false);
+  assert.equal(page.reads.length, 2);
 });
 
 test("switching account scope during recent identity verification prevents the write", async () => {
