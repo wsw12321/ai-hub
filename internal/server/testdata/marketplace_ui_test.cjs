@@ -182,6 +182,17 @@ test("members manage their plans and read anonymous sales", async () => {
   assert.equal(owner.calls.length, 0);
 });
 
+test("sales display buyer refunds, seller deductions and the resulting proceeds", async () => {
+  const ui = dashboard("member", {enabled: true, max_plans_per_user: 3});
+  const refund = {buyer_refund_usd: "1.60", seller_refund_usd: "1.80", actual_net_usd: "0.20"};
+  const sales = {...mySalesResponse, summary: {...mySalesResponse.summary, ...refund},
+    sales: [{...mySalesResponse.sales[0], ...refund, refunded_period_count: 1}]};
+  ui.responses.push(myPlans, sales, mySoldResponse);
+  await ui.run("loadMySellerPlans()");
+  assert.match(ui.node("my-sales-summary").textContent, /买家退款 US\$1\.60.*卖家扣回 US\$1\.80.*卖家实收 US\$0\.20/);
+  assert.match(ui.node("my-sales-body").textContent, /买家 #1.*退 1 期 · US\$1\.60.*卖家扣回 US\$1\.80.*US\$0\.20/s);
+});
+
 test("sellers see sold subscriptions like the buyer, with used-up ones archived", async () => {
   const ui = dashboard("member", {enabled: true, max_plans_per_user: 3});
   ui.responses.push(myPlans, mySalesResponse, mySoldResponse);

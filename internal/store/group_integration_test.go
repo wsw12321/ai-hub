@@ -109,8 +109,8 @@ func TestGroupsPostgresIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 		settled, err = s.SettleBilling(ctx, request.Quota.RequestID, now)
-		if err != nil || settled.UncoveredUSD == nil || *settled.UncoveredUSD != "0.100000000000" {
-			t.Fatalf("accepted request records uncovered remainder: %+v %v", settled, err)
+		if err != nil || settled.UncoveredUSD == nil || *settled.UncoveredUSD != "0.000000000000" {
+			t.Fatalf("accepted request covers remainder with cash debt: %+v %v", settled, err)
 		}
 		if err := s.SettleRequest(ctx, request.Quota.RequestID, now); err != nil {
 			t.Fatal(err)

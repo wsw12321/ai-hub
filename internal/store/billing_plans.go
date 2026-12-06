@@ -673,53 +673,7 @@ func debitBillingPlanCashTx(ctx context.Context, tx *sql.Tx, userID, total strin
 	if amount.Sign() < 0 {
 		return "", &InsufficientFundsError{}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id,remaining_usd::text FROM billing_cash_credit_lots WHERE user_id=$1 AND remaining_usd>0 ORDER BY lot_sequence FOR UPDATE`, userID)
-	if err != nil {
-		return "", mapDBError("lock purchase cash lots", err)
-	}
-	type cashLot struct {
-		id        int64
-		remaining string
-	}
-	var lots []cashLot
-	for rows.Next() {
-		var lot cashLot
-		if err := rows.Scan(&lot.id, &lot.remaining); err != nil {
-			_ = rows.Close()
-			return "", err
-		}
-		lots = append(lots, lot)
-	}
-	if err := rows.Close(); err != nil {
-		return "", err
-	}
-	if err := rows.Err(); err != nil {
-		return "", err
-	}
-	needed := total
-	for _, lot := range lots {
-		if !billingPositive(needed) {
-			break
-		}
-		deduction, err := billingMin(lot.remaining, needed)
-		if err != nil {
-			return "", err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE billing_cash_credit_lots SET remaining_usd=remaining_usd-$2::numeric WHERE id=$1`, lot.id, deduction); err != nil {
-			return "", mapDBError("debit purchase cash lot", err)
-		}
-		needed, err = billingSubtract(needed, deduction)
-		if err != nil {
-			return "", err
-		}
-	}
-	if billingPositive(needed) {
-		return "", fmt.Errorf("cash lots do not reconcile with account: %w", ErrConflict)
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE billing_accounts SET balance_usd=$2::numeric,updated_at=$3 WHERE user_id=$1`, userID, updated, at); err != nil {
-		return "", mapDBError("update purchase balance", err)
-	}
-	return updated, nil
+	return debitBillingCashTx(ctx, tx, userID, total, at)
 }
 
 func (s *Store) PurchaseBillingPlan(ctx context.Context, params PurchaseBillingPlanParams) (BillingPlanTransaction, error) {
@@ -936,6 +890,7 @@ func (s *Store) transactBillingPlan(ctx context.Context, order PurchaseBillingPl
 			}
 		}
 		subscriptions := make([]BillingSubscriptionState, 0, quantity)
+		entitlementIDs := make([]string, 0, quantity)
 		if renew {
 			// Advance natural period boundaries before checking renewal. A renewal
 			// does not refill the current period or change its immutable snapshot.
@@ -952,10 +907,11 @@ func (s *Store) transactBillingPlan(ctx context.Context, order PurchaseBillingPl
 			if subscription.PeriodCount > math.MaxInt32-count {
 				return fmt.Errorf("%w: subscription period count exceeds supported range", ErrInvalid)
 			}
-			_, expiry, err := insertBillingEntitlementTx(ctx, tx, userID, subscription.ID, *subscription.ExpiresAt, plan.Tier, plan.PeriodDays, count, subscription.PeriodCount+1, plan.AllowanceUSD, plan.ModelIDs, &plan, params.At)
+			entitlementID, expiry, err := insertBillingEntitlementTx(ctx, tx, userID, subscription.ID, *subscription.ExpiresAt, plan.Tier, plan.PeriodDays, count, subscription.PeriodCount+1, plan.AllowanceUSD, plan.ModelIDs, &plan, params.At)
 			if err != nil {
 				return err
 			}
+			entitlementIDs = append(entitlementIDs, entitlementID)
 			if _, err := tx.ExecContext(ctx, `UPDATE billing_subscriptions SET period_count=period_count+$2,expires_at=$3,updated_at=$4,plan_version=$5,config_version=nextval('billing_subscription_config_versions') WHERE id=$1`, subscription.ID, count, expiry, params.At, plan.Version); err != nil {
 				return mapDBError("extend plan subscription", err)
 			}
@@ -983,6 +939,10 @@ func (s *Store) transactBillingPlan(ctx context.Context, order PurchaseBillingPl
 					return err
 				}
 				subscriptions = append(subscriptions, subscription)
+				if len(subscription.Entitlements) != 1 {
+					return fmt.Errorf("purchase missing entitlement: %w", ErrConflict)
+				}
+				entitlementIDs = append(entitlementIDs, subscription.Entitlements[0].ID)
 			}
 		}
 		first := subscriptions[0]
@@ -997,14 +957,17 @@ func (s *Store) transactBillingPlan(ctx context.Context, order PurchaseBillingPl
 		if err := finishBillingOperationTx(ctx, tx, params.OperationID, entry.ID); err != nil {
 			return err
 		}
+		var sale *MarketplaceSale
 		if seller != "" {
 			kind := "purchase"
 			if renew {
 				kind = "renewal"
 			}
-			if _, err := recordPlanSaleTx(ctx, tx, params, plan, seller, userID, first.ID, kind, count, quantity, total, entry.ID, localOnly); err != nil {
+			sellerSale, err := recordPlanSaleTx(ctx, tx, params, plan, seller, userID, first.ID, kind, count, quantity, total, entry.ID, localOnly)
+			if err != nil {
 				return err
 			}
+			sale = &sellerSale
 			// The consent given here lets the seller's API key suppliers serve
 			// each purchased subscription until the buyer withdraws it (migration 0056).
 			if order.AcknowledgeThirdParty {
@@ -1017,6 +980,9 @@ func (s *Store) transactBillingPlan(ctx context.Context, order PurchaseBillingPl
 					return mapDBError("record third-party consent", err)
 				}
 			}
+		}
+		if err := recordEntitlementPurchaseTx(ctx, tx, params, entitlementIDs, count, unitPrice, seller, sale); err != nil {
+			return err
 		}
 		metadata := map[string]any{"operation_id": params.OperationID, "plan": billingPlanAuditMetadata(plan), "period_count": count, "quantity": quantity, "total_usd": total}
 		if discount != nil {

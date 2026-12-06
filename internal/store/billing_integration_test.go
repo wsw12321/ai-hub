@@ -136,23 +136,20 @@ func TestBillingPostgresIntegration(t *testing.T) {
 		}
 
 		overdraft := AdjustUserBalanceParams{
-			BillingWriteParams: billingIntegrationWrite(t, owner.ID, "reject overdraft", now.Add(2*time.Second)),
-			UserID:             user.ID, USDAmount: "-20.000001",
+			BillingWriteParams: billingIntegrationWrite(t, owner.ID, "adjust below zero", now.Add(2*time.Second)),
+			UserID:             user.ID, USDAmount: "-21",
 		}
-		if _, err := repository.AdjustUserBalance(ctx, overdraft); err == nil {
-			t.Fatal("negative adjustment unexpectedly overdraws cash account")
-		} else {
-			var insufficient *InsufficientFundsError
-			if !errors.As(err, &insufficient) {
-				t.Fatalf("overdraft error = %v, want InsufficientFundsError", err)
-			}
+		debit, err := repository.AdjustUserBalance(ctx, overdraft)
+		if err != nil || debit.BalanceAfterUSD == nil || *debit.BalanceAfterUSD != "-1.000000000000" {
+			t.Fatalf("adjustment to negative balance = %+v, error = %v", debit, err)
 		}
 		state, err := repository.GetBillingState(ctx, user.ID, 20, 0)
-		if err != nil {
-			t.Fatalf("GetBillingState(after overdraft): %v", err)
+		if err != nil || state.BalanceUSD != "-1.000000000000" {
+			t.Fatalf("balance after adjustment = %s, error = %v", state.BalanceUSD, err)
 		}
-		if state.BalanceUSD != "20.000000000000" {
-			t.Fatalf("balance after rejected adjustment = %s", state.BalanceUSD)
+		credit := billingIntegrationRecharge(t, ctx, repository, owner.ID, user.ID, "7", now.Add(2500*time.Millisecond))
+		if credit.BalanceAfterUSD == nil || *credit.BalanceAfterUSD != "20.000000000000" {
+			t.Fatalf("recharge clearing debt = %+v", credit)
 		}
 		adjustment, err := repository.AdjustUserBalance(ctx, AdjustUserBalanceParams{
 			BillingWriteParams: billingIntegrationWrite(t, owner.ID, "correct cash", now.Add(3*time.Second)),
@@ -814,7 +811,7 @@ func TestBillingPostgresIntegration(t *testing.T) {
 		}
 	})
 
-	t.Run("single request can exceed its bound subscription", func(t *testing.T) {
+	t.Run("platform subscription overage can charge an initially empty balance", func(t *testing.T) {
 		user, device, key := billingIntegrationPrincipal(t, ctx, repository, "uncovered-"+suffix)
 		base := now.Add(48 * time.Hour)
 		if _, err := repository.PutSubscription(ctx, PutSubscriptionParams{Name: "Test subscription", ModelIDs: billingIntegrationSubscriptionModels(t, ctx, repository),
@@ -830,13 +827,27 @@ func TestBillingPostgresIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SettleBilling: %v", err)
 		}
-		if settled.ChargedUSD == nil || *settled.ChargedUSD != "1.000000000000" ||
-			settled.UncoveredUSD == nil || *settled.UncoveredUSD != "1.000000000000" {
+		if settled.ChargedUSD == nil || *settled.ChargedUSD != "2.000000000000" ||
+			settled.UncoveredUSD == nil || *settled.UncoveredUSD != "0.000000000000" {
 			t.Fatalf("over-limit settlement = %+v", settled)
 		}
+		state, err := repository.GetBillingState(ctx, user.ID, 20, 0)
+		if err != nil || state.BalanceUSD != "-1.000000000000" {
+			t.Fatalf("over-limit balance = %s, error = %v", state.BalanceUSD, err)
+		}
+		_, err = repository.ReserveBilling(ctx, BillingReservationParams{
+			RequestID: billingIntegrationRequestID(suffix, "uncovered", 2), UserID: user.ID, APIKeyID: key.ID, Model: "billing-priced-model",
+			InputUSDPerMillion: "2", CachedInputUSDPerMillion: "0", OutputUSDPerMillion: "0",
+			Now: base.Add(4 * time.Second),
+		})
+		var insufficient *InsufficientFundsError
+		if !errors.As(err, &insufficient) {
+			t.Fatalf("cash-only admission with debt = %v, want insufficient funds", err)
+		}
+
 	})
 
-	t.Run("admission cash cutoff excludes later recharge", func(t *testing.T) {
+	t.Run("later recharge offsets overdraft without an admission-bound allocation", func(t *testing.T) {
 		user, device, key := billingIntegrationPrincipal(t, ctx, repository, "cutoff-"+suffix)
 		base := now.Add(72 * time.Hour)
 		billingIntegrationSetRate(t, ctx, repository, owner.ID, "2", base)
@@ -860,16 +871,21 @@ func TestBillingPostgresIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SettleBilling: %v", err)
 		}
-		if settled.ChargedUSD == nil || *settled.ChargedUSD != "1.000000000000" ||
-			settled.UncoveredUSD == nil || *settled.UncoveredUSD != "1.000000000000" {
+		if settled.ChargedUSD == nil || *settled.ChargedUSD != "2.000000000000" ||
+			settled.UncoveredUSD == nil || *settled.UncoveredUSD != "0.000000000000" {
 			t.Fatalf("cash cutoff settlement = %+v", settled)
 		}
 		state, err := repository.GetBillingState(ctx, user.ID, 20, 0)
 		if err != nil {
 			t.Fatalf("GetBillingState: %v", err)
 		}
-		if state.BalanceUSD != "10.000000000000" {
-			t.Fatalf("later recharge balance = %s, want untouched 10", state.BalanceUSD)
+		if state.BalanceUSD != "9.000000000000" {
+			t.Fatalf("later recharge balance = %s, want 9", state.BalanceUSD)
+		}
+		var overdraft string
+		if err := repository.db.QueryRowContext(ctx, `SELECT amount_usd::text FROM billing_charge_allocations
+			WHERE request_id=$1 AND source_type='cash' AND cash_credit_lot_id IS NULL`, requestID).Scan(&overdraft); err != nil || overdraft != "1.000000000000" {
+			t.Fatalf("cash overdraft allocation = %s, error = %v", overdraft, err)
 		}
 		var laterRemaining string
 		if err := repository.db.QueryRowContext(ctx, `SELECT remaining_usd::text
@@ -877,12 +893,12 @@ func TestBillingPostgresIntegration(t *testing.T) {
 			user.ID).Scan(&laterRemaining); err != nil {
 			t.Fatalf("read later credit lot: %v", err)
 		}
-		if laterRemaining != "10.000000000000" {
+		if laterRemaining != "9.000000000000" {
 			t.Fatalf("later credit lot remaining = %s", laterRemaining)
 		}
 	})
 
-	t.Run("concurrent settlements never make cash negative", func(t *testing.T) {
+	t.Run("concurrent settlements preserve both charges and the outstanding debt", func(t *testing.T) {
 		user, device, key := billingIntegrationPrincipal(t, ctx, repository, "concurrent-"+suffix)
 		base := now.Add(96 * time.Hour)
 		billingIntegrationSetRate(t, ctx, repository, owner.ID, "2", base)
@@ -922,8 +938,8 @@ func TestBillingPostgresIntegration(t *testing.T) {
 			user.ID, requestIDs[0], requestIDs[1]).Scan(&balance, &minimumLot, &charged, &uncovered); err != nil {
 			t.Fatalf("read concurrent settlement totals: %v", err)
 		}
-		if balance != "0.000000000000" || minimumLot != "0.000000000000" ||
-			charged != "3.000000000000" || uncovered != "1.000000000000" {
+		if balance != "-1.000000000000" || minimumLot != "0.000000000000" ||
+			charged != "4.000000000000" || uncovered != "0.000000000000" {
 			t.Fatalf("concurrent totals = balance %s, lot %s, charged %s, uncovered %s",
 				balance, minimumLot, charged, uncovered)
 		}

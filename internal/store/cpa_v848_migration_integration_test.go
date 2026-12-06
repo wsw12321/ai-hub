@@ -135,16 +135,17 @@ func TestCPAV848ModelMigrationPostgresIntegration(t *testing.T) {
 	readProtected := func() map[string]string {
 		t.Helper()
 		// The same Migrate call adds self_use_enabled and source_plan_id in
-		// 0053, third_party_acknowledged_at in 0056, and channel_snapshot in 0059.
+		// 0053, third_party_acknowledged_at in 0056, channel_snapshot in 0059,
+		// and the cash overdraft and entitlement purchase metadata in 0064.
 		// Compare the fields present on both sides of the cutover.
 		rows, err := s.db.QueryContext(ctx, `SELECT key, value::text FROM jsonb_each(jsonb_build_object(
 			'key',(SELECT to_jsonb(k) FROM api_keys k WHERE id=$1),
 			'account',(SELECT to_jsonb(a) - 'self_use_enabled' FROM billing_accounts a WHERE user_id=$2),
 			'usage',(SELECT to_jsonb(u) FROM usage_requests u WHERE request_id=$3),
-			'reservation',(SELECT to_jsonb(r) - 'channel_snapshot' FROM billing_reservations r WHERE request_id=$3),
+			'reservation',(SELECT to_jsonb(r) - 'channel_snapshot' - 'cash_overdraft_allowed' FROM billing_reservations r WHERE request_id=$3),
 			'ledger',(SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM billing_ledger_entries l),
 			'subscriptions',(SELECT jsonb_agg(to_jsonb(b) - 'source_plan_id' - 'third_party_acknowledged_at' ORDER BY b.id) FROM billing_subscriptions b),
-			'entitlements',(SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM billing_subscription_entitlements e),
+			'entitlements',(SELECT jsonb_agg(to_jsonb(e) - ARRAY['purchase_operation_id','purchase_sale_id','purchase_seller_user_id','purchase_period_count','paid_unit_usd','seller_net_unit_usd','seller_net_extra_periods'] ORDER BY e.id) FROM billing_subscription_entitlements e),
 			'retired_multiplier',(SELECT to_jsonb(m) FROM billing_model_multipliers m WHERE model=$4),
 			'unchanged_default',(SELECT to_jsonb(d) FROM model_access_defaults d WHERE model=$5),
 			'unchanged_users',(SELECT jsonb_agg(to_jsonb(a) ORDER BY a.user_id) FROM user_model_access a WHERE model=$5 AND user_id IN ($2,$6))))`,

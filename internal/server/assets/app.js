@@ -102,6 +102,7 @@ let billingPlans = [];
 let billingPlansLoading = false;
 let billingPlansSequence = 0;
 let billingPurchaseDraft = null;
+let billingRefundDraft = null;
 let billingPlanEdit = null;
 let billingPlanChannelsReady = false;
 let billingPlanChannelSequence = 0;
@@ -4075,6 +4076,8 @@ function billingTypeLabel(type) {
     plan_purchase: "购买订阅",
     plan_renewal: "套餐续费",
     plan_sale_income: "套餐销售收入",
+    plan_refund: "订阅退款",
+    plan_sale_refund: "套餐退款扣回",
     official_discount: "官方折扣调整",
     plan_create: "创建套餐",
     plan_update: "更新套餐",
@@ -4151,7 +4154,8 @@ function renderBillingLedger(detail) {
   } else {
     tbody.replaceChildren(...entries.map((entry) => {
       const type = String(field(entry, "entry_type", "kind", "type") || "");
-      const amount = field(entry, "amount_usd", "charged_usd", "actual_cost_usd");
+      const amount = type === "plan_sale_refund" ? field(entry, "cash_delta_usd", "amount_usd")
+        : field(entry, "amount_usd", "charged_usd", "actual_cost_usd");
       const money = element("td", {className: "money-cell"},
         element("span", {text: formatUSD(amount)}),
       );
@@ -4214,6 +4218,11 @@ function renderBillingLedger(detail) {
       if (type === "plan_purchase" || type === "plan_renewal") {
         const line = billingLedgerDiscountLine(field(entry, "transaction_snapshot"), amount);
         if (line) description.append(line);
+      } else if (type === "plan_refund") {
+        const snapshot = field(entry, "transaction_snapshot");
+        if (snapshot?.period_count) {
+          description.append(element("small", {text: `${snapshot.subscription?.name || "订阅"} · 已取消 ${formatInteger(snapshot.period_count)} 期`}));
+        }
       } else if (type === "official_discount") {
         const snapshot = field(entry, "transaction_snapshot");
         const setting = validOfficialDiscount(snapshot?.official_discount) ? snapshot.official_discount : snapshot;
@@ -5218,6 +5227,7 @@ function billingWriteUserID() {
 async function selectBillingUser(user) {
   if (user.id !== selectedBillingUserID()) { resetBillingSourceState(); billingSubscriptionEdit = null; if (byId("billing-subscription-models")) byId("billing-subscription-models").modelPickerRequest = null; if (byId("billing-subscription-dialog")?.open) byId("billing-subscription-dialog").close(); }
   if (user.id !== state?.user?.id && byId("billing-purchase-dialog")?.open) byId("billing-purchase-dialog").close();
+  if (user.id !== state?.user?.id && byId("billing-refund-dialog")?.open) byId("billing-refund-dialog").close();
   billingUserID = user.id;
   all(".billing-form, .billing-subscription-form").forEach((form) => setLocalMessage(form));
   await loadBillingDetail(user.id, 0);
@@ -6005,6 +6015,14 @@ function billingPlanMessage(message = "", error = true) {
   node.classList.toggle("hidden", !message);
 }
 
+function billingRefundMessage(message = "", error = true) {
+  const node = byId("billing-refund-message");
+  if (!node) return;
+  node.textContent = message;
+  node.dataset.kind = error ? "error" : "ok";
+  node.classList.toggle("hidden", !message || selectedBillingUserID() !== state?.user?.id);
+}
+
 function resetBillingPlans() {
   billingPlansSequence++;
   billingPlanChannelSequence++;
@@ -6014,16 +6032,18 @@ function resetBillingPlans() {
   billingPlans = [];
   billingPlansLoading = false;
   billingPurchaseDraft = null;
+  billingRefundDraft = null;
   billingPlanEdit = null;
   billingPlanOperation = null;
   billingPlanScopes = null;
   billingPlanScopeCandidates = [];
   billingPlanScopeEdit = null;
-  for (const id of ["billing-purchase-dialog", "billing-plan-dialog", "billing-plan-scope-dialog"]) {
+  for (const id of ["billing-purchase-dialog", "billing-plan-dialog", "billing-plan-scope-dialog", "billing-refund-dialog"]) {
     if (byId(id)?.open) byId(id).close();
   }
   byId("billing-plans")?.replaceChildren(element("p", {className: "muted", text: "登录后加载套餐。"}));
   billingPlanMessage();
+  billingRefundMessage();
   syncBillingPlanControls();
 }
 
@@ -6038,14 +6058,24 @@ function billingPlanBinding(subscription) {
     host.append(button);
   } else if (plan) host.append(element("small", {text: subscription.can_renew === true
     ? "套餐绑定有效，仅本人可续费。" : "当前订阅不能续费；到期后请重新购买。"}));
+  if ((plan || subscription?.entitlements?.some((segment) => segment.plan)) && selectedBillingUserID() === state?.user?.id) {
+    const button = element("button", {type: "button", className: "secondary", text: "申请退款", dataset: {billingRefund: subscription.id}});
+    button.disabled = !billingSourceReady() || Boolean(billingPlanOperation);
+    button.addEventListener("click", () => openBillingRefund(subscription));
+    host.append(button);
+  }
   return host;
+}
+
+function billingPlanOperationKind(kind) {
+  return kind === "plan" || kind === "refund" ? kind : "purchase";
 }
 
 function syncBillingPlanControls() {
   const self = Boolean(state?.user?.id) && selectedBillingUserID() === state.user.id;
   const owner = !loggingOut && state?.user?.role === "owner";
   const pending = billingPlanOperation;
-  all("[data-billing-buy], [data-billing-renew]").forEach((button) => {
+  all("[data-billing-buy], [data-billing-renew], [data-billing-refund]").forEach((button) => {
     button.classList.toggle("hidden", !self);
     button.disabled = !billingSourceReady() || Boolean(pending) || billingPlansLoading;
   });
@@ -6055,12 +6085,17 @@ function syncBillingPlanControls() {
   byId("billing-plan-readonly")?.classList.toggle("hidden", self || !state);
   const visiblePending = pending && pending.userID === state?.user?.id && (pending.kind === "plan" ? owner : self);
   byId("billing-plan-pending")?.classList.toggle("hidden", !visiblePending);
+  byId("billing-refund-pending")?.classList.toggle("hidden", !visiblePending || pending?.kind !== "refund");
+  const refundMessage = byId("billing-refund-message");
+  if (refundMessage) refundMessage.classList.toggle("hidden", !self || !refundMessage.textContent);
   const resume = byId("billing-plan-resume");
   if (resume) resume.disabled = Boolean(pending?.busy);
-  for (const [id, kind] of [["billing-purchase-form", "purchase"], ["billing-plan-form", "plan"]]) {
+  const refundResume = byId("billing-refund-resume");
+  if (refundResume) refundResume.disabled = Boolean(pending?.busy);
+  for (const [id, kind] of [["billing-purchase-form", "purchase"], ["billing-plan-form", "plan"], ["billing-refund-form", "refund"]]) {
     const form = byId(id);
     if (!form) continue;
-    const matches = pending && (kind === "plan" ? pending.kind === "plan" : pending.kind !== "plan");
+    const matches = pending && kind === billingPlanOperationKind(pending.kind);
     all("input, select", form).forEach((input) => {
       if (!input.closest("#billing-plan-models")) input.disabled = Boolean(pending);
     });
@@ -6069,13 +6104,13 @@ function syncBillingPlanControls() {
     const channel = form.elements?.channel_id;
     if (channel) channel.disabled = Boolean(pending) || !billingPlanChannelsReady || billingPlanEdit?.delete === true;
     if (kind === "plan" && form.elements?.pricing_mode) syncBillingPlanPricing(form);
-    const button = byId(kind === "plan" ? "billing-plan-submit" : "billing-purchase-submit");
+    const button = byId("billing-" + kind + "-submit");
     if (!button) continue;
     button.disabled = Boolean(pending?.busy) || Boolean(pending && !matches) || (kind === "plan"
-      ? !owner || !matches && !billingPlanEdit?.delete && !billingPlanChannelsReady : !billingSourceReady());
+      ? !owner || !matches && !billingPlanEdit?.delete && !billingPlanChannelsReady : !billingSourceReady() || kind === "refund" && !matches && !billingRefundDraft?.quote);
     button.textContent = matches ? pending.busy ? "正在确认结果…" : "重试原操作" : kind === "plan"
       ? billingPlanEdit?.delete ? "确认删除" : billingPlanEdit ? "保存套餐" : "创建套餐"
-      : billingPurchaseDraft?.kind === "renewal" ? "确认续费" : "确认购买";
+      : kind === "refund" ? "确认退款" : billingPurchaseDraft?.kind === "renewal" ? "确认续费" : "确认购买";
   }
 }
 
@@ -7143,9 +7178,73 @@ function makeBillingPlanOperation(kind, path, method, payload) {
     userID: state.user.id, generation: identityGeneration, busy: false, uncertain: false, sent: false};
 }
 
+function billingRefundDraftCurrent(draft) {
+  return billingRefundDraft === draft && !loggingOut && state?.user?.id === draft.userID &&
+    selectedBillingUserID() === draft.userID && identityGeneration === draft.generation;
+}
+
+function billingRefundPath(subscriptionID) {
+  return `/admin/billing/me/subscriptions/${encodeURIComponent(subscriptionID)}/refunds`;
+}
+
+async function openBillingRefund(subscription) {
+  if (!subscription?.id || !billingSourceReady() || billingPlanOperation) return;
+  const draft = {subscriptionID: subscription.id, name: subscription.name || "订阅",
+    userID: state.user.id, generation: identityGeneration, quote: null};
+  billingRefundDraft = draft;
+  billingRefundMessage();
+  const form = byId("billing-refund-form");
+  form.reset();
+  setLocalMessage(form);
+  byId("billing-refund-name").textContent = draft.name;
+  byId("billing-refund-summary").textContent = "正在核算可退款周期…";
+  syncBillingPlanControls();
+  byId("billing-refund-dialog").showModal();
+  const current = () => billingRefundDraftCurrent(draft);
+  try {
+    const quote = await api(billingRefundPath(draft.subscriptionID), undefined, current);
+    if (!current()) return;
+    if (quote?.subscription_id !== draft.subscriptionID || !/^[a-f0-9]{64}$/.test(quote.quote_token) ||
+      typeof quote.amount_usd !== "string" || !Number.isSafeInteger(quote.period_count) || quote.period_count < 1 ||
+      !Array.isArray(quote.periods) || !quote.periods.length) throw new Error("退款报价格式异常，请刷新后重试。");
+    draft.quote = quote;
+    const rows = quote.periods.map((period) => {
+      const first = period.first_period_number;
+      const last = first + period.period_count - 1;
+      const term = first === last ? `第 ${first} 期` : `第 ${first}–${last} 期`;
+      return element("li", {},
+        element("strong", {text: `${term} · 退款 ${formatCommissionRate(period.ratio)} · ${formatUSD(period.amount_usd)}`}),
+        element("small", {text: `${formatDateTime(period.starts_at)} → ${formatDateTime(period.ends_at)}`}));
+    });
+    byId("billing-refund-summary").replaceChildren(
+      element("p", {text: `共退 ${formatInteger(quote.period_count)} 期，退回余额 ${formatUSD(quote.amount_usd)}`}),
+      element("ul", {className: "billing-refund-periods"}, ...rows),
+      element("p", {text: quote.expires_at ? `退款后最终到期：${formatDateTime(quote.expires_at)}` : "退款后订阅停用。"}));
+  } catch (error) {
+    if (!current()) return;
+    byId("billing-refund-summary").textContent = "暂无法获取退款报价。";
+    setLocalMessage(form, friendlyError(error));
+  } finally {
+    if (current()) syncBillingPlanControls();
+  }
+}
+
+async function submitBillingRefund() {
+  if (billingPlanOperation) {
+    if (billingPlanOperation.kind === "refund") await executeBillingPlanOperation(billingPlanOperation);
+    return;
+  }
+  const draft = billingRefundDraft;
+  if (!draft?.quote || !billingRefundDraftCurrent(draft) || !billingSourceReady()) throw new Error("请重新获取退款报价并确认。");
+  if (!byId("billing-refund-form").elements.confirmed.checked) throw new Error("请先核对并确认退款及权益取消。");
+  billingPlanOperation = makeBillingPlanOperation("refund", billingRefundPath(draft.subscriptionID), "POST",
+    {quote_token: draft.quote.quote_token});
+  await executeBillingPlanOperation(billingPlanOperation);
+}
+
 async function submitBillingPurchase() {
   if (billingPlanOperation) {
-    if (billingPlanOperation.kind !== "plan") await executeBillingPlanOperation(billingPlanOperation);
+    if (billingPlanOperationKind(billingPlanOperation.kind) === "purchase") await executeBillingPlanOperation(billingPlanOperation);
     return;
   }
   const draft = billingPurchaseDraft;
@@ -7210,7 +7309,10 @@ async function refreshBillingPlanData() {
 
 async function executeBillingPlanOperation(operation) {
   if (!billingPlanOperationCurrent(operation) || operation.busy) return;
-  const form = byId(operation.kind === "plan" ? "billing-plan-form" : "billing-purchase-form");
+  const kind = billingPlanOperationKind(operation.kind);
+  const form = byId(`billing-${kind}-form`);
+  const dialog = byId(`billing-${kind}-dialog`);
+  const messageForOperation = kind === "refund" ? billingRefundMessage : billingPlanMessage;
   const current = () => billingPlanOperationCurrent(operation);
   const allowed = () => current() && (operation.kind === "plan" ? state.user.role === "owner" : selectedBillingUserID() === operation.userID);
   if (!allowed()) throw new Error("请回到本人账务后重试原操作。");
@@ -7224,18 +7326,24 @@ async function executeBillingPlanOperation(operation) {
       return api(operation.path, {method: operation.method, body: operation.body}, current);
     }, allowed);
     if (!billingPlanOperationCurrent(operation)) return;
-    const plan = result?.plan || (operation.kind === "plan" ? result : null);
-    if (operation.method !== "DELETE" && (!plan?.id || (operation.kind !== "plan" && (!result?.subscription || typeof result.total_usd !== "string" || typeof result.balance_usd !== "string")))) {
+    const plan = result?.plan || (kind === "plan" ? result : null);
+    if (kind === "refund" && (result?.subscription_id !== billingRefundDraft?.subscriptionID ||
+      result?.quote_token !== JSON.parse(operation.body).quote_token || typeof result.amount_usd !== "string" ||
+      typeof result.balance_usd !== "string" || !result.subscription)) {
+      throw new Error("返回结果不完整，无法确认退款是否成功。");
+    }
+    if (kind !== "refund" && operation.method !== "DELETE" && (!plan?.id || (kind !== "plan" && (!result?.subscription || typeof result.total_usd !== "string" || typeof result.balance_usd !== "string")))) {
       throw new Error("返回结果不完整，无法确认操作是否成功。");
     }
     const quantity = operation.kind === "purchase" ? JSON.parse(operation.body).quantity ?? 1 : 1;
     if (quantity > 1 && result.subscriptions?.length !== quantity) throw new Error("返回的订阅数量与购买数量不符。");
     billingPlanOperation = null;
-    byId(operation.kind === "plan" ? "billing-plan-dialog" : "billing-purchase-dialog").close();
-    const message = operation.kind === "plan" ? "套餐已保存。已有订阅权益保持有效。"
+    dialog.close();
+    const message = kind === "refund" ? `退款成功，${formatInteger(result.period_count)} 期权益已取消，已退回 ${formatUSD(result.amount_usd)}，现金余额 ${formatUSD(result.balance_usd)}。`
+      : kind === "plan" ? "套餐已保存。已有订阅权益保持有效。"
       : `${operation.kind === "renewal" ? "续费成功" : `已购买 ${quantity} 个独立订阅`}，已扣款 ${formatUSD(result.total_usd)}${billingDiscountNote(result.discount)}，现金余额 ${formatUSD(result.balance_usd)}。`;
     const refreshed = await refreshBillingPlanData();
-    if (state?.user?.id === operation.userID && identityGeneration === operation.generation) billingPlanMessage(message + (refreshed ? "" : " 部分数据刷新失败，请刷新核对，已完成的操作无需重复提交。"), !refreshed);
+    if (state?.user?.id === operation.userID && identityGeneration === operation.generation) messageForOperation(message + (refreshed ? "" : " 部分数据刷新失败，请刷新核对，已完成的操作无需重复提交。"), !refreshed);
   } catch (error) {
     if (!billingPlanOperationCurrent(operation)) return;
     const uncertain = operation.uncertain || operation.sent && (error.network || !error.status || error.status >= 500 || error.status === 408);
@@ -7245,9 +7353,10 @@ async function executeBillingPlanOperation(operation) {
     } else {
       billingPlanOperation = null;
       if (error.status === 409 || error.status === 404) {
-        byId(operation.kind === "plan" ? "billing-plan-dialog" : "billing-purchase-dialog").close();
+        dialog.close();
         await refreshBillingPlanData();
-        billingPlanMessage(error.code === "official_discount_changed" ? "官方折扣已变更，请重新确认价格。"
+        messageForOperation(kind === "refund" ? `退款未执行：${friendlyError(error)} 请重新获取报价并确认。`
+          : error.code === "official_discount_changed" ? "官方折扣已变更，请重新确认价格。"
           : `套餐或订阅已变化：${friendlyError(error)} 请重新选择并确认。`);
       } else setLocalMessage(form, friendlyError(error));
     }
@@ -7261,7 +7370,7 @@ function resumeBillingPlanOperation() {
   if (!billingPlanOperation || billingPlanOperation.busy) return;
   const operation = billingPlanOperation;
   if (!billingPlanOperationCurrent(operation) || (operation.kind !== "plan" && selectedBillingUserID() !== operation.userID)) return;
-  const dialog = byId(operation.kind === "plan" ? "billing-plan-dialog" : "billing-purchase-dialog");
+  const dialog = byId(`billing-${billingPlanOperationKind(operation.kind)}-dialog`);
   if (!dialog.open) dialog.showModal();
   syncBillingPlanControls();
 }
@@ -7276,6 +7385,7 @@ function bindBillingPlanUI() {
   });
   byId("billing-plan-add-tier")?.addEventListener("click", () => addBillingPlanTier().focus());
   byId("billing-plan-resume")?.addEventListener("click", resumeBillingPlanOperation);
+  byId("billing-refund-resume")?.addEventListener("click", resumeBillingPlanOperation);
   all("[data-billing-refresh]").forEach((button) => button.addEventListener("click", () => runButton(button, refreshBillingQuota, "刷新中…")));
   byId("billing-plans-refresh")?.addEventListener("click", () => runButton(byId("billing-plans-refresh"), async () => {
     billingPlanMessage();
@@ -7290,7 +7400,7 @@ function bindBillingPlanUI() {
   }
   byId("billing-plan-scope-form")?.elements.mode.addEventListener("change", syncBillingPlanScopeForm);
   byId("billing-self-use-toggle")?.addEventListener("change", () => setBillingSelfUse(byId("billing-self-use-toggle").checked));
-  for (const [id, handler] of [["billing-purchase-form", submitBillingPurchase], ["billing-plan-form", submitBillingPlan], ["billing-plan-scope-form", submitBillingPlanScope]]) {
+  for (const [id, handler] of [["billing-purchase-form", submitBillingPurchase], ["billing-refund-form", submitBillingRefund], ["billing-plan-form", submitBillingPlan], ["billing-plan-scope-form", submitBillingPlanScope]]) {
     byId(id)?.addEventListener("submit", async (event) => {
       event.preventDefault();
       try { await handler(); } catch (error) { setLocalMessage(byId(id), friendlyError(error)); }
@@ -12586,7 +12696,7 @@ const informationCountLabels = {
   billing_charge_allocations: "消费分摊", billing_ledger_entries: "账务流水", billing_operations: "账务操作快照",
   billing_cash_credit_lots: "资金批次", billing_subscription_entitlements: "订阅权益", billing_subscription_periods: "订阅周期", billing_subscriptions: "订阅历史",
   usage_daily: "日汇总", usage_monthly: "月汇总", audit_events: "审计明细", concurrency_leases: "请求并发记录",
-  billing_subscription_operation_snapshots: "订阅操作快照", marketplace_sales: "商城成交",
+  billing_subscription_operation_snapshots: "订阅操作快照", marketplace_sales: "商城成交", billing_subscription_refunds: "订阅退款",
 };
 const informationReasonLabels = {
   current_balance: "支撑当前余额", active_subscription: "有效订阅", active_subscriptions: "有效订阅",
@@ -12622,7 +12732,7 @@ const informationReasonRemedies = {
   egress_servers: "成员在“我的出口”中删除，或由 Owner 在“租户供应商”中删除。",
   seller_plans: "成员在“我的套餐”中删除（成员已停用时需先恢复启用）。",
   plan_subscriptions: "买家的订阅到期停用后，由旧账务清理删除。",
-  marketplace_sales: "成交的两条流水都被旧账务清理删除后，成交记录随之删除。",
+  marketplace_sales: "清理旧账务时，已无可用权益、近期退款及流水关联的成交记录随之删除。",
   not_found: "用户已不存在。",
 };
 let informationBlockedUsers = [];
@@ -13787,11 +13897,22 @@ function sellerScopeText(scope) {
 
 function marketSalesSummaryText(summary) {
   if (!summary || !Number(summary.count)) return "还没有成交记录。";
-  return `共 ${formatInteger(summary.count)} 笔 · ${formatInteger(summary.buyers)} 位买家 · 成交 ${formatUSD(summary.gross_usd)} · 抽成 ${formatUSD(summary.commission_usd)} · 到账 ${formatUSD(summary.net_usd)}`;
+  const totals = `共 ${formatInteger(summary.count)} 笔 · ${formatInteger(summary.buyers)} 位买家 · 成交 ${formatUSD(summary.gross_usd)} · 抽成 ${formatUSD(summary.commission_usd)} · 到账 ${formatUSD(summary.net_usd)}`;
+  return Number(summary.buyer_refund_usd) > 0
+    ? `${totals} · 买家退款 ${formatUSD(summary.buyer_refund_usd)} · 卖家扣回 ${formatUSD(summary.seller_refund_usd)} · 卖家实收 ${formatUSD(summary.actual_net_usd)}`
+    : totals;
 }
 
 function marketSaleTerm(sale) {
   return `${formatInteger(sale.quantity ?? 1)} 份 × ${formatInteger(sale.period_count)} 期`;
+}
+
+function marketSaleRefundCell(sale) {
+  const count = Number(sale.refunded_period_count);
+  if (!count) return element("td", {text: "—"});
+  return element("td", {className: "money-cell"},
+    element("span", {text: `退 ${formatInteger(count)} 期 · ${formatUSD(sale.buyer_refund_usd)}`}),
+    element("small", {text: `卖家扣回 ${formatUSD(sale.seller_refund_usd)}`}));
 }
 
 function formatCommissionRate(rate) {
@@ -13901,7 +14022,8 @@ function renderMySales() {
     element("td", {text: sellerBuyerLabel(sale)}), element("td", {text: marketSaleKinds[sale.kind] || sale.kind}),
     element("td", {text: marketSaleTerm(sale)}), element("td", {text: formatUSD(sale.gross_usd)}),
     element("td", {text: `${formatUSD(sale.commission_usd)}（${formatCommissionRate(sale.commission_rate)}）`}),
-    element("td", {text: formatUSD(sale.net_usd)}))) : [element("tr", {}, element("td", {text: "还没有成交记录。", attributes: {colspan: 8}}))]));
+    marketSaleRefundCell(sale), element("td", {text: formatUSD(sale.actual_net_usd ?? sale.net_usd)})))
+    : [element("tr", {}, element("td", {text: "还没有成交记录。", attributes: {colspan: 9}}))]));
 }
 
 // sellerBuyerLabel names a buyer for the seller: the display name only when
@@ -14175,7 +14297,8 @@ function renderMarketAdmin() {
     element("td", {text: marketSaleKinds[sale.kind] || sale.kind}), element("td", {text: marketSaleTerm(sale)}),
     element("td", {text: formatUSD(sale.gross_usd)}),
     element("td", {text: `${formatUSD(sale.commission_usd)}（${formatCommissionRate(sale.commission_rate)}）`}),
-    element("td", {text: formatUSD(sale.net_usd)}))) : [element("tr", {}, element("td", {text: "还没有成交记录。", attributes: {colspan: 9}}))]));
+    marketSaleRefundCell(sale), element("td", {text: formatUSD(sale.actual_net_usd ?? sale.net_usd)})))
+    : [element("tr", {}, element("td", {text: "还没有成交记录。", attributes: {colspan: 10}}))]));
 }
 
 function renderMarketReview(plan) {

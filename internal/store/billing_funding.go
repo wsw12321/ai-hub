@@ -134,14 +134,7 @@ func snapshotBillingFundingTx(ctx context.Context, tx *sql.Tx, userID, model str
 		return nil, nil, err
 	}
 	if cashCutoff != nil {
-		var cashAllowed bool
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT CASE WHEN models_initialized THEN model_ids ?| $1::text[] ELSE false END
-			FROM billing_settings WHERE singleton),false)`, config.ModelScopeKeys(model)).Scan(&cashAllowed); err != nil {
-			return nil, nil, mapDBError("read cash model scope", err)
-		}
-		if cashAllowed {
-			sources = append(sources, BillingFundingSource{SourceType: "cash", CashLotCutoff: *cashCutoff, Priority: cashPriority, RemainingUSD: balance})
-		}
+		sources = append(sources, BillingFundingSource{SourceType: "cash", CashLotCutoff: *cashCutoff, Priority: cashPriority, RemainingUSD: balance})
 	}
 	if err := sortBillingFundingSources(sources); err != nil {
 		return nil, nil, err

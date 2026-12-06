@@ -40,7 +40,7 @@ type fundingLayer struct {
 	planID     string
 	thirdParty bool
 	// tenant marks a layer whose accounts belong to members (self-use or a
-	// seller plan). It is not persisted: only the forward path reads it.
+	// seller plan). The read path derives seller ownership from the plan.
 	tenant      bool
 	allAccounts bool
 	accountIDs  []string
@@ -380,9 +380,11 @@ func recordFundingLayersTx(ctx context.Context, tx *sql.Tx, reservation BillingR
 // schema replayed from before migration 0053 (upgrade tests): every layer is
 // then a rule 4 group or personal layer.
 func readFundingLayersTx(ctx context.Context, tx *sql.Tx, requestID string, planScopes bool) ([]fundingLayer, error) {
-	kindColumns := `CASE WHEN group_id IS NULL THEN 'personal' ELSE 'group' END, '', ''`
+	kindColumns := `CASE WHEN group_id IS NULL THEN 'personal' ELSE 'group' END, '', '', false`
 	if planScopes {
-		kindColumns = `kind, COALESCE(subscription_id::text,''), COALESCE(subscription_period_id::text,'')`
+		kindColumns = `kind, COALESCE(subscription_id::text,''), COALESCE(subscription_period_id::text,''),
+			EXISTS(SELECT 1 FROM billing_subscriptions s JOIN billing_plans p ON p.id=s.source_plan_id
+				WHERE s.id=billing_reservation_layers.subscription_id AND p.seller_user_id IS NOT NULL)`
 	}
 	// #nosec G202 -- the kind columns are fixed SQL; the request ID is a bound parameter.
 	rows, err := tx.QueryContext(ctx, `SELECT position, `+kindColumns+`, COALESCE(group_id::text,''), COALESCE(group_period_id::text,''),
@@ -396,7 +398,7 @@ func readFundingLayersTx(ctx context.Context, tx *sql.Tx, requestID string, plan
 	for rows.Next() {
 		var layer fundingLayer
 		var accounts string
-		if err := rows.Scan(&layer.position, &layer.kind, &layer.subscriptionID, &layer.subscriptionPeriodID,
+		if err := rows.Scan(&layer.position, &layer.kind, &layer.subscriptionID, &layer.subscriptionPeriodID, &layer.tenant,
 			&layer.groupID, &layer.groupPeriodID, &layer.allAccounts, &accounts); err != nil {
 			return nil, fmt.Errorf("scan billing funding layer: %w", err)
 		}
@@ -507,6 +509,17 @@ func rule5SettlementCandidates(layers []fundingLayer, accountID string, tenant b
 		}
 	}
 	return rule5Settlement{}
+}
+
+// supplierSettlement retains the first supplier subscription serving the
+// request. Additional eligible subscriptions back separate admissions.
+func (s rule5Settlement) supplierSettlement() (rule5Settlement, bool) {
+	for _, layer := range s.subscriptions {
+		if layer.tenant {
+			return rule5Settlement{subscriptions: []fundingLayer{layer}}, true
+		}
+	}
+	return s, false
 }
 
 // servingAccountIsTenantTx reports whether a served account belongs to a

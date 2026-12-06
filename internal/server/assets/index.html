@@ -710,7 +710,7 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
             </div>
             <div class="metrics billing-metrics">
               <article class="billing-cash-card"><span>现金余额</span><strong id="billing-cash-balance">—</strong><div class="quota-freshness"><time id="billing-cash-time" class="quota-freshness-time">数据时间：尚未加载</time><button type="button" class="text-button quota-refresh" data-billing-refresh aria-label="刷新现金余额">刷新</button></div><div id="billing-cash-source"><div class="billing-source-control"><small class="billing-source-state" data-billing-source-state="cash">等待额度加载</small><button type="button" class="secondary billing-source-button" data-billing-source="cash" disabled>禁用扣费</button></div></div></article>
-              <article class="billing-order-card"><span>扣费顺序</span><strong>群组 → 个人来源优先级</strong><small>群组在剩余额度和成员本期上限内优先支付；剩余费用使用允许扣费的个人来源。实际分摊以结算流水为准。</small></article>
+              <article class="billing-order-card"><span>扣费顺序</span><strong>群组 → 个人来源优先级</strong><small>群组在剩余额度和成员本期上限内优先支付。余额为正时可单独支付新请求，结算可能产生负余额。</small></article>
             </div>
             <article id="billing-recharge" class="panel site-recharge-card hidden" aria-labelledby="billing-recharge-title">
               <div class="panel-heading"><div><p class="eyebrow">RECHARGE</p><h3 id="billing-recharge-title">充值现金余额</h3><p>扫码付款后，由管理员核对并为你的账户入账。</p></div></div>
@@ -734,6 +734,8 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
             <p id="billing-source-message" class="form-message billing-source-message hidden" role="status" aria-live="polite"></p>
             <article class="panel billing-period-panel">
               <div class="panel-heading"><div><h3>订阅额度</h3></div><div class="quota-freshness"><time id="billing-subscriptions-time" class="quota-freshness-time">数据时间：尚未加载</time><button type="button" class="text-button quota-refresh" data-billing-refresh aria-label="刷新订阅额度">刷新</button></div></div>
+              <p id="billing-refund-message" class="form-message hidden" role="status" aria-live="polite"></p>
+              <p id="billing-refund-pending" class="billing-plan-pending hidden" role="status">退款结果待确认。<button id="billing-refund-resume" type="button" class="secondary">查看原操作</button></p>
               <div id="billing-subscriptions" class="subscription-list loading" aria-live="polite" aria-busy="true">正在加载周期额度…</div>
             </article>
 
@@ -866,7 +868,7 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
                 <details class="billing-operation">
                   <summary>调整所选用户余额</summary>
                 <form id="billing-adjustment-form" class="panel billing-form">
-                  <div><p>输入带正负号的 USD 金额；负调整不得产生负余额。</p></div>
+                  <div><p>输入带正负号的 USD 金额。扣款可以使余额为负，后续入账优先抵扣欠款。</p></div>
                   <label>调整金额（USD）
                     <input name="usd_amount" required inputmode="decimal" pattern="[-+]?(0|[1-9][0-9]*)([.][0-9]{1,6})?" autocomplete="off" placeholder="-5.00">
                   </label>
@@ -1527,7 +1529,7 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
             </article>
             <article class="panel" aria-labelledby="my-sales-title">
               <div class="panel-heading"><div><h3 id="my-sales-title">销售收入</h3><p id="my-sales-summary" class="muted"></p></div></div>
-              <div class="table-wrap"><table><thead><tr><th>时间</th><th>套餐</th><th>买家</th><th>类型</th><th>份数 × 每份期数</th><th>成交额</th><th>抽成</th><th>到账</th></tr></thead><tbody id="my-sales-body"></tbody></table></div>
+              <div class="table-wrap"><table><thead><tr><th>时间</th><th>套餐</th><th>买家</th><th>类型</th><th>份数 × 每份期数</th><th>成交额</th><th>抽成</th><th>退款</th><th>卖家实收</th></tr></thead><tbody id="my-sales-body"></tbody></table></div>
             </article>
           </section>
 
@@ -1559,7 +1561,7 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
               </article>
               <article class="panel" aria-labelledby="market-sales-title">
                 <div class="panel-heading"><div><h3 id="market-sales-title">全部成交</h3><p id="market-sales-summary" class="muted"></p></div></div>
-                <div class="table-wrap"><table><thead><tr><th>时间</th><th>套餐</th><th>卖家</th><th>买家</th><th>类型</th><th>份数 × 每份期数</th><th>成交额</th><th>抽成</th><th>卖家到账</th></tr></thead><tbody id="market-sales-body"></tbody></table></div>
+                <div class="table-wrap"><table><thead><tr><th>时间</th><th>套餐</th><th>卖家</th><th>买家</th><th>类型</th><th>份数 × 每份期数</th><th>成交额</th><th>抽成</th><th>退款</th><th>卖家实收</th></tr></thead><tbody id="market-sales-body"></tbody></table></div>
               </article>
             </div>
           </section>
@@ -1871,6 +1873,16 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
       <label class="billing-purchase-confirm"><input name="confirmed" type="checkbox" required><span>我已核对份数、周期、额度和总价，确认从本人现金余额扣款。</span></label>
       <p class="form-message hidden" role="alert"></p>
       <div class="actions"><button type="button" class="secondary" data-close>关闭</button><button id="billing-purchase-submit" type="submit">确认购买订阅</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="billing-refund-dialog" aria-labelledby="billing-refund-title">
+    <form id="billing-refund-form">
+      <div class="dialog-heading"><h2 id="billing-refund-title">申请订阅退款</h2><p id="billing-refund-name"></p></div>
+      <div id="billing-refund-summary" class="billing-purchase-summary" aria-live="polite"></div>
+      <label class="billing-purchase-confirm"><input name="confirmed" type="checkbox" required><span>我确认取消所列周期，退款退回本人现金余额。</span></label>
+      <p class="form-message hidden" role="alert"></p>
+      <div class="actions"><button type="button" class="secondary" data-close>关闭</button><button id="billing-refund-submit" type="submit" disabled>确认退款</button></div>
     </form>
   </dialog>
 

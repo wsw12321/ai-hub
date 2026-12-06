@@ -181,6 +181,8 @@ Current migrations:
 - `internal/store/migrations/0062_plan_purchase_limits.sql` adds `billing_plan_purchase_limits`: each plan's purchase limit (`0` = no limit, at most 1,000,000) and the number of subscriptions bought since `counted_since`. Existing plans have no row, which reads as no limit with nothing counted, so purchases before the upgrade do not count. Renewals never count. The plan's merchant (the Owner for official plans, the seller for member plans) may reset the count to 0.
 - `internal/store/migrations/0063_seller_buyer_names.sql` adds `marketplace_settings.sellers_see_buyer_names` (default `false`). While the Owner turns it on, sellers see the display names of the buyers of their own plans in their sales and sold subscriptions; otherwise they see only the per-seller buyer number.
 
+- `internal/store/migrations/0064_negative_balance_and_refunds.sql` permits signed account/ledger balances and tracks cash overdrafts. It snapshots historical purchase and renewal amounts where they can be recovered exactly, and records subscription refunds and seller income reversals.
+
 Run migrations through `store.Migrate`; do not execute copied, out-of-band SQL.
 The runner verifies the SHA-256 checksum of every migration that has already
 been applied.

@@ -26,7 +26,13 @@ subscriptions[0].entitlements = [
   {starts_at: "2099-03-04T00:00:00Z", ends_at: "2099-04-04T00:00:00Z", period_days: 31, allowance_usd: "100", model_ids: ["gpt-example", "claude-example"]},
 ];
 let cashPreferences = {priority: 100, charge_enabled: true};
-const billing = (user = owner) => ({user, subscriptions, cash_preferences: cashPreferences, cash_balance_usd: "128.123456789012", ledger_entries: [], pagination: {offset: 0, limit: 50, has_more: false}});
+let cashBalance = "128.123456789012";
+const ledgerEntries = [];
+const billing = (user = owner) => ({user, subscriptions, cash_preferences: cashPreferences, cash_balance_usd: cashBalance, ledger_entries: ledgerEntries, pagination: {offset: 0, limit: 50, has_more: false}});
+const refundPath = "/admin/billing/me/subscriptions/sub-one/refunds";
+const refundQuote = {subscription_id: "sub-one", quote_token: "a".repeat(64), config_version: 8,
+  amount_usd: "40.000000000002", period_count: 2, expires_at: subscriptions[0].period_ends_at,
+  periods: [{first_period_number: 2, period_count: 2, starts_at: "2099-02-01T00:00:00Z", ends_at: "2099-04-04T00:00:00Z", ratio: "1", amount_usd: "40.000000000002"}]};
 
 async function main() {
   fs.mkdirSync(screenshots, {recursive: true});
@@ -58,12 +64,23 @@ async function main() {
         if (url.pathname === "/admin/billing/plans") return send({plans});
         if (url.pathname === "/admin/billing/channels") return send({channels: [channel]});
         if (url.pathname === "/admin/billing/me") return send(billing());
+        if (url.pathname === refundPath) return send(refundQuote);
         if (url.pathname === `/admin/billing/users/${other.id}`) return send(billing(other));
         if (url.pathname === "/admin/billing/users") return send({users: [owner, other].map((user) => ({...user, cash_balance_usd: "128"}))});
         if (url.pathname === "/admin/model-access/users") return send({users: []});
         return send({});
       }
       const body = request.postDataJSON(); writes.push({path: url.pathname, method: request.method(), body, raw: request.postData()});
+      if (url.pathname === refundPath) {
+        assert.equal(body.quote_token, refundQuote.quote_token);
+        assert.ok(body.operation_id);
+        Object.assign(subscriptions[0], {expires_at: refundQuote.expires_at, period_count: 1, entitlements: [], config_version: 9});
+        cashBalance = "168.123456789014";
+        const ledger = {entry_type: "plan_refund", amount_usd: refundQuote.amount_usd, cash_delta_usd: refundQuote.amount_usd,
+          balance_after_usd: cashBalance, created_at: "2099-01-10T12:00:00Z", reason: "用户申请套餐退款"};
+        ledgerEntries.push(ledger);
+        return send({...refundQuote, subscription: subscriptions[0], balance_usd: cashBalance, ledger});
+      }
       if (url.pathname.endsWith("/preferences")) {
         if (url.pathname.includes("/cash/")) cashPreferences = {priority: body.priority, charge_enabled: body.charge_enabled};
         else Object.assign(subscriptions.find((sub) => url.pathname.includes(sub.id)), {priority: body.priority, charge_enabled: body.charge_enabled});
@@ -126,7 +143,7 @@ async function main() {
     assert.match(await page.locator("#billing-purchase-summary").textContent(), /追加权益生效.*2099/);
     assert.match(await page.locator("#billing-purchase-summary").textContent(), /每期额度：US\$100.*保留本周期和剩余额度/);
     await snapshot("renewal-entitlements-desktop");
-    await page.locator('[name="confirmed"]').check(); await page.locator("#billing-purchase-submit").click(); await settled();
+    await page.locator('#billing-purchase-form [name="confirmed"]').check(); await page.locator("#billing-purchase-submit").click(); await settled();
     assert.equal(writes.at(-1).path, "/admin/billing/me/subscriptions/sub-one/renewals"); assert.equal(writes.at(-1).body.subscription_config_version, 8);
     assert.equal(subscriptions[0].remaining_usd, "61.25");
     await page.evaluate(() => { location.hash = "plans"; }); await page.waitForSelector('[data-section="plans"]:visible'); await settled();
@@ -146,7 +163,7 @@ async function main() {
     await snapshot("custom-purchase-mobile");
     await page.setViewportSize({width: 1440, height: 1080});
     assert.match(await page.locator("#billing-purchase-warning").textContent(), /新增独立订阅/);
-    await page.locator('[name="confirmed"]').check(); loseResponse = true;
+    await page.locator('#billing-purchase-form [name="confirmed"]').check(); loseResponse = true;
     await page.locator("#billing-purchase-submit").click(); await settled();
     assert.match(await page.locator("#billing-purchase-form .form-message").textContent(), /原请求和操作 ID 已保留/);
     const original = writes.at(-1).raw;
@@ -247,6 +264,17 @@ async function main() {
     assert.equal(await page.locator('#model-identification-model').inputValue(), "gpt-extra");
     await page.evaluate(() => { location.hash = "billing"; }); await page.waitForSelector('[data-section="billing"]:visible');
 
+    await page.locator('[data-billing-refund="sub-one"]').click();
+    await page.waitForSelector('#billing-refund-submit:enabled');
+    assert.match(await page.locator("#billing-refund-summary").textContent(), /第 2–3 期 · 退款 100% · US\$40\.000000000002/);
+    await snapshot("subscription-refund-desktop");
+    await page.locator('#billing-refund-form [name="confirmed"]').check();
+    await page.locator("#billing-refund-submit").click(); await settled();
+    await page.waitForSelector("#billing-refund-message:visible");
+    assert.match(await page.locator("#billing-refund-message").textContent(), /退款成功.*US\$40\.000000000002/);
+    assert.equal(writes.at(-1).path, refundPath);
+    assert.match(await page.locator("#billing-ledger-rows").textContent(), /订阅退款/);
+
     await page.setViewportSize({width: 390, height: 844});
     await page.evaluate(() => { window.scrollTo(0, 0); }); await snapshot("subscriptions-mobile");
     await page.locator('[data-subscription-id="sub-one"]').evaluate((card) => window.scrollTo(0, card.getBoundingClientRect().top + window.scrollY - 85)); await snapshot("subscription-cards-mobile");
@@ -261,6 +289,7 @@ async function main() {
     assert.equal(await page.locator('[data-billing-source]:visible').count(), 0);
     assert.equal(await page.locator('[data-billing-priority]:enabled').count(), 0);
     assert.equal(await page.locator('[data-billing-renew]:visible').count(), 0);
+    assert.equal(await page.locator('[data-billing-refund]:visible').count(), 0);
     assert.deepEqual(errors, []);
     console.log("Multiple subscriptions, preferences, ID renewals, exact retry, custom cycles, shared model picker with family scopes, API Key restriction and desktop/mobile checks passed.");
   } finally { await browser.close(); }

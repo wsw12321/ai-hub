@@ -54,7 +54,7 @@ func (s *Store) RunInformationCleanupBatch(ctx context.Context, limit int) (*Inf
 		var candidateCount int64
 		if err := tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM info_requests)+(SELECT count(*) FROM info_lots)+
 			(SELECT count(*) FROM info_ledger)+(SELECT count(*) FROM info_periods)+(SELECT count(*) FROM info_subscriptions)+
-			(SELECT count(*) FROM info_sales)`).Scan(&candidateCount); err != nil {
+			(SELECT count(*) FROM info_sales)+(SELECT count(*) FROM info_refunds)`).Scan(&candidateCount); err != nil {
 			return err
 		}
 		if candidateCount > 0 {
@@ -148,6 +148,16 @@ func deleteInformationCandidates(ctx context.Context, tx *sql.Tx, job *Informati
 		return err
 	}
 	if marketplace {
+		var refunds bool
+		if err := tx.QueryRowContext(ctx, `SELECT to_regclass('billing_subscription_refunds') IS NOT NULL`).Scan(&refunds); err != nil {
+			return mapDBError("detect refund history", err)
+		}
+		if refunds {
+			if err := informationDelete(ctx, tx, &job.Report, "billing_subscription_refunds", `DELETE FROM billing_subscription_refunds
+				WHERE (operation_id,entitlement_id) IN (SELECT operation_id,entitlement_id FROM info_refunds)`); err != nil {
+				return err
+			}
+		}
 		if err := informationDelete(ctx, tx, &job.Report, "marketplace_sales", `DELETE FROM marketplace_sales WHERE id IN (SELECT id FROM info_sales)`); err != nil {
 			return err
 		}
