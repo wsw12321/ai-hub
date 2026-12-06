@@ -252,18 +252,22 @@ func prepareInformationCandidates(ctx context.Context, tx *sql.Tx, cutoff time.T
 			return mapDBError("prepare information cleanup sales", err)
 		}
 	} else {
-		protect := ""
-		if refunds {
-			protect = ` AND NOT EXISTS (
-				SELECT 1 FROM billing_subscription_entitlements e JOIN billing_subscriptions s ON s.id=e.subscription_id
-				WHERE e.purchase_sale_id=m.id AND s.enabled AND e.superseded_at IS NULL AND e.ends_at>now())
-			AND NOT EXISTS (SELECT 1 FROM billing_subscription_refunds r WHERE r.purchase_sale_id=m.id AND r.created_at >= $1)`
-		}
-		if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE info_sales ON COMMIT DROP AS SELECT m.id FROM marketplace_sales m
+		const saleCandidates = `CREATE TEMP TABLE info_sales ON COMMIT DROP AS SELECT m.id FROM marketplace_sales m
 			WHERE m.created_at < $1
 			AND (m.buyer_ledger_entry_id IS NULL OR m.buyer_ledger_entry_id IN (SELECT id FROM info_ledger))
-			AND (m.seller_ledger_entry_id IS NULL OR m.seller_ledger_entry_id IN (SELECT id FROM info_ledger))`+protect+
-			` ORDER BY m.id LIMIT $2`, cutoff, limit); err != nil {
+			AND (m.seller_ledger_entry_id IS NULL OR m.seller_ledger_entry_id IN (SELECT id FROM info_ledger))`
+		const page = ` ORDER BY m.id LIMIT $2`
+		const salesWithoutRefunds = saleCandidates + page
+		const salesWithRefunds = saleCandidates + `
+			AND NOT EXISTS (
+				SELECT 1 FROM billing_subscription_entitlements e JOIN billing_subscriptions s ON s.id=e.subscription_id
+				WHERE e.purchase_sale_id=m.id AND s.enabled AND e.superseded_at IS NULL AND e.ends_at>now())
+			AND NOT EXISTS (SELECT 1 FROM billing_subscription_refunds r WHERE r.purchase_sale_id=m.id AND r.created_at >= $1)` + page
+		query := salesWithoutRefunds
+		if refunds {
+			query = salesWithRefunds
+		}
+		if _, err := tx.ExecContext(ctx, query, cutoff, limit); err != nil {
 			return mapDBError("prepare information cleanup sales", err)
 		}
 	}
