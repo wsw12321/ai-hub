@@ -466,7 +466,7 @@ func advanceBillingPeriod(previousEnd, at time.Time, tier string, current int) (
 const billingSubscriptionStateColumns = `s.id,s.tier,s.enabled,s.allowance_usd::text,s.period_count,s.current_period_number,s.expires_at,p.id,p.starts_at,p.ends_at,p.remaining_usd::text,s.updated_at,s.config_version,
  CASE WHEN bp.deleted_at IS NULL AND bp.id IS NOT NULL THEN to_jsonb(bp) || jsonb_build_object('price_usd',bp.price_usd::text,'allowance_usd',bp.allowance_usd::text) END,
  s.name,s.period_days,s.model_ids,s.priority,s.charge_enabled,
- COALESCE((SELECT jsonb_agg(jsonb_build_object('id',e.id,'starts_at',e.starts_at,'ends_at',e.ends_at,'tier',e.tier,'period_days',e.period_days,'allowance_usd',e.allowance_usd::text,'model_ids',e.model_ids,'period_count',e.period_count,'first_period_number',e.first_period_number,'plan',e.plan_snapshot) ORDER BY e.starts_at,e.id) FROM billing_subscription_entitlements e WHERE e.subscription_id=s.id AND e.superseded_at IS NULL AND (e.ends_at IS NULL OR p.starts_at IS NULL OR e.ends_at>p.starts_at)),'[]')`
+ COALESCE((SELECT jsonb_agg(jsonb_build_object('id',e.id,'starts_at',e.starts_at,'ends_at',e.ends_at,'tier',e.tier,'period_days',e.period_days,'allowance_usd',e.allowance_usd::text,'model_ids',e.model_ids,'period_count',e.period_count-COALESCE((to_jsonb(e)->>'refunded_periods')::integer,0),'first_period_number',e.first_period_number,'plan',e.plan_snapshot) ORDER BY e.starts_at,e.id) FROM billing_subscription_entitlements e WHERE e.subscription_id=s.id AND e.superseded_at IS NULL AND (e.ends_at IS NULL OR p.starts_at IS NULL OR e.ends_at>p.starts_at)),'[]')`
 const billingSubscriptionStateJoins = ` FROM billing_subscriptions s LEFT JOIN billing_subscription_periods p ON p.id=s.current_period_id LEFT JOIN billing_plans bp ON bp.id=s.plan_id `
 
 func readBillingSubscriptionStateTx(ctx context.Context, tx *sql.Tx, userID, subscriptionID string, at time.Time) (BillingSubscriptionState, error) {
@@ -580,64 +580,21 @@ func debitBillingPlanCashTx(ctx context.Context, tx *sql.Tx, userID, total strin
 	if err := tx.QueryRowContext(ctx, `SELECT balance_usd::text FROM billing_accounts WHERE user_id=$1`, userID).Scan(&balance); err != nil {
 		return "", mapDBError("read purchase balance", err)
 	}
-	updated, err := billingSubtract(balance, total)
+	balanceValue, err := billingRat(balance)
 	if err != nil {
 		return "", err
 	}
-	amount, err := billingRat(updated)
+	purchaseAmount, err := billingRat(total)
 	if err != nil {
 		return "", err
 	}
-	if amount.Sign() < 0 {
+	if balanceValue.Cmp(purchaseAmount) < 0 {
 		return "", &InsufficientFundsError{}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id,remaining_usd::text FROM billing_cash_credit_lots WHERE user_id=$1 AND remaining_usd>0 ORDER BY lot_sequence FOR UPDATE`, userID)
-	if err != nil {
-		return "", mapDBError("lock purchase cash lots", err)
-	}
-	type cashLot struct {
-		id        int64
-		remaining string
-	}
-	var lots []cashLot
-	for rows.Next() {
-		var lot cashLot
-		if err := rows.Scan(&lot.id, &lot.remaining); err != nil {
-			_ = rows.Close()
-			return "", err
-		}
-		lots = append(lots, lot)
-	}
-	if err := rows.Close(); err != nil {
+	if err := debitBillingCashBalanceLotsTx(ctx, tx, userID, balance, total); err != nil {
 		return "", err
 	}
-	if err := rows.Err(); err != nil {
-		return "", err
-	}
-	needed := total
-	for _, lot := range lots {
-		if !billingPositive(needed) {
-			break
-		}
-		deduction, err := billingMin(lot.remaining, needed)
-		if err != nil {
-			return "", err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE billing_cash_credit_lots SET remaining_usd=remaining_usd-$2::numeric WHERE id=$1`, lot.id, deduction); err != nil {
-			return "", mapDBError("debit purchase cash lot", err)
-		}
-		needed, err = billingSubtract(needed, deduction)
-		if err != nil {
-			return "", err
-		}
-	}
-	if billingPositive(needed) {
-		return "", fmt.Errorf("cash lots do not reconcile with account: %w", ErrConflict)
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE billing_accounts SET balance_usd=$2::numeric,updated_at=$3 WHERE user_id=$1`, userID, updated, at); err != nil {
-		return "", mapDBError("update purchase balance", err)
-	}
-	return updated, nil
+	return recordBillingCashDebitTx(ctx, tx, userID, total, at)
 }
 
 func (s *Store) PurchaseBillingPlan(ctx context.Context, params PurchaseBillingPlanParams) (BillingPlanTransaction, error) {
@@ -808,6 +765,7 @@ func (s *Store) transactBillingPlan(ctx context.Context, params BillingWritePara
 			}
 		}
 		var subscription BillingSubscriptionState
+		var entitlementID string
 		if renew {
 			// Advance natural period boundaries before checking renewal. A renewal
 			// does not refill the current period or change its immutable snapshot.
@@ -824,10 +782,11 @@ func (s *Store) transactBillingPlan(ctx context.Context, params BillingWritePara
 			if subscription.PeriodCount > math.MaxInt32-count {
 				return fmt.Errorf("%w: subscription period count exceeds supported range", ErrInvalid)
 			}
-			_, expiry, err := insertBillingEntitlementTx(ctx, tx, userID, subscription.ID, *subscription.ExpiresAt, plan.Tier, plan.PeriodDays, count, subscription.PeriodCount+1, plan.AllowanceUSD, plan.ModelIDs, &plan, params.At)
+			newEntitlementID, expiry, err := insertBillingEntitlementTx(ctx, tx, userID, subscription.ID, *subscription.ExpiresAt, plan.Tier, plan.PeriodDays, count, subscription.PeriodCount+1, plan.AllowanceUSD, plan.ModelIDs, &plan, params.At)
 			if err != nil {
 				return err
 			}
+			entitlementID = newEntitlementID
 			if _, err := tx.ExecContext(ctx, `UPDATE billing_subscriptions SET period_count=period_count+$2,expires_at=$3,updated_at=$4,plan_version=$5,config_version=nextval('billing_subscription_config_versions') WHERE id=$1`, subscription.ID, count, expiry, params.At, plan.Version); err != nil {
 				return mapDBError("extend plan subscription", err)
 			}
@@ -860,14 +819,17 @@ func (s *Store) transactBillingPlan(ctx context.Context, params BillingWritePara
 		if err := finishBillingOperationTx(ctx, tx, params.OperationID, entry.ID); err != nil {
 			return err
 		}
+		var sellerNet string
 		if seller != "" {
 			kind := "purchase"
 			if renew {
 				kind = "renewal"
 			}
-			if _, err := recordPlanSaleTx(ctx, tx, params, plan, seller, userID, subscription.ID, kind, count, total, entry.ID, localOnly); err != nil {
+			sale, err := recordPlanSaleTx(ctx, tx, params, plan, seller, userID, subscription.ID, kind, count, total, entry.ID, localOnly)
+			if err != nil {
 				return err
 			}
+			sellerNet = sale.NetUSD
 			// The consent given here lets the seller's API key suppliers serve
 			// this subscription until the buyer withdraws it (migration 0056).
 			if acknowledgeThirdParty {
@@ -875,6 +837,21 @@ func (s *Store) transactBillingPlan(ctx context.Context, params BillingWritePara
 					WHERE id=$1`, subscription.ID, params.At); err != nil {
 					return mapDBError("record third-party consent", err)
 				}
+			}
+		}
+		hasRefunds, err := billingRefundSchemaTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if hasRefunds {
+			if !renew {
+				if err := tx.QueryRowContext(ctx, `SELECT entitlement_id FROM billing_subscription_periods
+					WHERE id=$1`, subscription.PeriodID).Scan(&entitlementID); err != nil {
+					return mapDBError("read purchased entitlement", err)
+				}
+			}
+			if err := recordBillingEntitlementPurchaseTx(ctx, tx, entitlementID, entry.ID, plan.MinPeriodCount, total, seller, sellerNet); err != nil {
+				return err
 			}
 		}
 		metadata := map[string]any{"operation_id": params.OperationID, "plan": billingPlanAuditMetadata(plan), "period_count": count, "total_usd": total}

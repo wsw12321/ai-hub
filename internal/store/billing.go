@@ -1325,15 +1325,9 @@ func (s *Store) RechargeUser(ctx context.Context, params RechargeUserParams) (Bi
 		if !billingPositive(usd) {
 			return fmt.Errorf("%w: recharge rounds to zero USD", ErrInvalid)
 		}
-		var balance string
-		var sequence int64
-		if err := tx.QueryRowContext(ctx, `
-			UPDATE billing_accounts SET balance_usd = balance_usd + $2::numeric,
-				next_cash_lot_sequence = next_cash_lot_sequence + 1, updated_at = $3
-			WHERE user_id = $1
-			RETURNING balance_usd::text, next_cash_lot_sequence - 1`,
-			params.UserID, usd, params.At).Scan(&balance, &sequence); err != nil {
-			return mapDBError("credit recharge balance", err)
+		credit, err := creditBillingCashTx(ctx, tx, params.UserID, usd, params.At)
+		if err != nil {
+			return err
 		}
 		entry, err = scanBillingLedgerEntry(tx.QueryRowContext(ctx, `
 			INSERT INTO billing_ledger_entries
@@ -1343,18 +1337,13 @@ func (s *Store) RechargeUser(ctx context.Context, params RechargeUserParams) (Bi
 			VALUES ($1,$2,'recharge',$3::numeric,$3::numeric,$4::numeric,
 				$5::numeric,$6::numeric,$7,$8,$9)
 			RETURNING `+billingLedgerColumns,
-			params.UserID, params.OperationID, usd, balance, cny, rate,
+			params.UserID, params.OperationID, usd, credit.BalanceUSD, cny, rate,
 			params.Reason, params.ActorUserID, params.At))
 		if err != nil {
 			return mapDBError("record recharge ledger", err)
 		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO billing_cash_credit_lots
-				(user_id, lot_sequence, source_ledger_entry_id, original_usd,
-				 remaining_usd, created_at)
-			VALUES ($1,$2,$3,$4::numeric,$4::numeric,$5)`,
-			params.UserID, sequence, entry.ID, usd, params.At); err != nil {
-			return mapDBError("create recharge credit lot", err)
+		if err := credit.recordLot(ctx, tx, entry.ID); err != nil {
+			return err
 		}
 		if err := finishBillingOperationTx(ctx, tx, params.OperationID, entry.ID); err != nil {
 			return err
@@ -1397,85 +1386,21 @@ func (s *Store) AdjustUserBalance(ctx context.Context, params AdjustUserBalanceP
 			entry, err = replayBillingLedgerTx(ctx, tx, *replayID)
 			return err
 		}
-		var oldBalance string
-		var nextSequence int64
-		if err := tx.QueryRowContext(ctx, `SELECT balance_usd::text,
-			next_cash_lot_sequence FROM billing_accounts WHERE user_id = $1`,
-			params.UserID).Scan(&oldBalance, &nextSequence); err != nil {
-			return mapDBError("lock adjustment account", err)
-		}
-		newBalance, err := billingAdd(oldBalance, amount)
-		if err != nil {
-			return err
-		}
-		newValue, err := billingRat(newBalance)
-		if err != nil {
-			return err
-		}
-		if newValue.Sign() < 0 {
-			return &InsufficientFundsError{}
-		}
+		var balance string
+		var credit billingCashCredit
 		positive := billingPositive(amount)
-		if !positive {
-			needed, err := billingSubtract("0", amount)
-			if err != nil {
-				return err
-			}
-			rows, err := tx.QueryContext(ctx, `SELECT id, remaining_usd::text
-				FROM billing_cash_credit_lots WHERE user_id = $1 AND remaining_usd > 0
-				ORDER BY lot_sequence FOR UPDATE`, params.UserID)
-			if err != nil {
-				return mapDBError("lock adjustment credit lots", err)
-			}
-			type adjustmentLot struct {
-				id        int64
-				remaining string
-			}
-			var lots []adjustmentLot
-			for rows.Next() {
-				var lot adjustmentLot
-				if err := rows.Scan(&lot.id, &lot.remaining); err != nil {
-					_ = rows.Close()
-					return fmt.Errorf("scan adjustment credit lot: %w", err)
-				}
-				lots = append(lots, lot)
-			}
-			if err := rows.Close(); err != nil {
-				return fmt.Errorf("close adjustment credit lots: %w", err)
-			}
-			if err := rows.Err(); err != nil {
-				return fmt.Errorf("iterate adjustment credit lots: %w", err)
-			}
-			for _, lot := range lots {
-				if !billingPositive(needed) {
-					break
-				}
-				deduction, err := billingMin(lot.remaining, needed)
-				if err != nil {
-					return err
-				}
-				if _, err := tx.ExecContext(ctx, `UPDATE billing_cash_credit_lots
-					SET remaining_usd = remaining_usd - $2::numeric WHERE id = $1`,
-					lot.id, deduction); err != nil {
-					return mapDBError("debit adjustment credit lot", err)
-				}
-				needed, err = billingSubtract(needed, deduction)
-				if err != nil {
-					return err
-				}
-			}
-			if billingPositive(needed) {
-				return fmt.Errorf("cash lots do not reconcile with account: %w", ErrConflict)
-			}
-		}
-		sequence := nextSequence
 		if positive {
-			nextSequence++
+			credit, err = creditBillingCashTx(ctx, tx, params.UserID, amount, params.At)
+			balance = credit.BalanceUSD
+		} else {
+			deduction, subtractErr := billingSubtract("0", amount)
+			if subtractErr != nil {
+				return subtractErr
+			}
+			balance, err = debitBillingCashTx(ctx, tx, params.UserID, deduction, params.At)
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE billing_accounts SET
-			balance_usd = $2::numeric, next_cash_lot_sequence = $3, updated_at = $4
-			WHERE user_id = $1`, params.UserID, newBalance, nextSequence, params.At); err != nil {
-			return mapDBError("update adjusted balance", err)
+		if err != nil {
+			return err
 		}
 		entry, err = scanBillingLedgerEntry(tx.QueryRowContext(ctx, `
 			INSERT INTO billing_ledger_entries
@@ -1483,17 +1408,14 @@ func (s *Store) AdjustUserBalance(ctx context.Context, params AdjustUserBalanceP
 				 balance_after_usd, reason, actor_user_id, created_at)
 			VALUES ($1,$2,'adjustment',$3::numeric,$3::numeric,$4::numeric,$5,$6,$7)
 			RETURNING `+billingLedgerColumns,
-			params.UserID, params.OperationID, amount, newBalance, params.Reason,
+			params.UserID, params.OperationID, amount, balance, params.Reason,
 			params.ActorUserID, params.At))
 		if err != nil {
 			return mapDBError("record adjustment ledger", err)
 		}
 		if positive {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO billing_cash_credit_lots
-				(user_id, lot_sequence, source_ledger_entry_id, original_usd,
-				 remaining_usd, created_at) VALUES ($1,$2,$3,$4::numeric,$4::numeric,$5)`,
-				params.UserID, sequence, entry.ID, amount, params.At); err != nil {
-				return mapDBError("create adjustment credit lot", err)
+			if err := credit.recordLot(ctx, tx, entry.ID); err != nil {
+				return err
 			}
 		}
 		if err := finishBillingOperationTx(ctx, tx, params.OperationID, entry.ID); err != nil {
@@ -2093,7 +2015,9 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 	}
 	// Keep the same account-before-source order used by admission and all
 	// administrative balance/subscription changes.
-	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM billing_accounts WHERE user_id = $1 FOR UPDATE`, pre.UserID); err != nil {
+	var accountBalance string
+	if err := tx.QueryRowContext(ctx, `SELECT balance_usd::text FROM billing_accounts
+		WHERE user_id = $1 FOR UPDATE`, pre.UserID).Scan(&accountBalance); err != nil {
 		return BillingReservation{}, mapDBError("lock billing account", err)
 	}
 	// Rule 4 binds the paying layer from the account that served the request.
@@ -2332,6 +2256,7 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 		sources = nil
 	}
 	cashCharged := "0.000000000000"
+	allowOverdraft := false
 	for _, source := range sources {
 		if costRemaining.Sign() == 0 {
 			break
@@ -2375,59 +2300,24 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 			}
 			continue
 		}
-		rows, err := tx.QueryContext(ctx, `
-			SELECT id, remaining_usd::text FROM billing_cash_credit_lots
-			WHERE user_id = $1 AND lot_sequence <= $2 AND remaining_usd > 0
-			ORDER BY lot_sequence FOR UPDATE`, reservation.UserID, source.CashLotCutoff)
+		allowOverdraft = source.AllowOverdraft
+		debits, err := debitBillingCashLotsTx(ctx, tx, reservation.UserID, &source.CashLotCutoff, costRemaining)
 		if err != nil {
-			return BillingReservation{}, mapDBError("lock bound cash lots", err)
+			return BillingReservation{}, err
 		}
-		type boundCashLot struct {
-			id        int64
-			available string
-		}
-		var lots []boundCashLot
-		for rows.Next() {
-			var lot boundCashLot
-			if err := rows.Scan(&lot.id, &lot.available); err != nil {
-				_ = rows.Close()
-				return BillingReservation{}, fmt.Errorf("scan bound cash lot: %w", err)
-			}
-			lots = append(lots, lot)
-		}
-		if err := rows.Close(); err != nil {
-			return BillingReservation{}, fmt.Errorf("close bound cash lots: %w", err)
-		}
-		if err := rows.Err(); err != nil {
-			return BillingReservation{}, fmt.Errorf("iterate bound cash lots: %w", err)
-		}
-		for _, lot := range lots {
-			if costRemaining.Sign() == 0 {
-				break
-			}
-			amount, err := debitBillingSource(costRemaining, lot.available, fundingChannel{})
-			if err != nil {
-				return BillingReservation{}, err
-			}
-			if !billingPositive(amount) {
-				continue
-			}
-			if _, err := tx.ExecContext(ctx, `UPDATE billing_cash_credit_lots
-				SET remaining_usd = remaining_usd - $2::numeric WHERE id = $1`, lot.id, amount); err != nil {
-				return BillingReservation{}, mapDBError("charge bound cash lot", err)
-			}
+		for _, debit := range debits {
 			allocationOrder++
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO billing_charge_allocations
 					(request_id, allocation_order, source_type, cash_credit_lot_id, amount_usd, created_at)
-				VALUES ($1,$2,'cash',$3,$4::numeric,$5)`, requestID, allocationOrder, lot.id, amount, at); err != nil {
+				VALUES ($1,$2,'cash',$3,$4::numeric,$5)`, requestID, allocationOrder, debit.id, debit.amount, at); err != nil {
 				return BillingReservation{}, mapDBError("record cash charge allocation", err)
 			}
-			charged, err = billingAdd(charged, amount)
+			charged, err = billingAdd(charged, debit.amount)
 			if err != nil {
 				return BillingReservation{}, err
 			}
-			cashCharged, err = billingAdd(cashCharged, amount)
+			cashCharged, err = billingAdd(cashCharged, debit.amount)
 			if err != nil {
 				return BillingReservation{}, err
 			}
@@ -2437,6 +2327,30 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 	if err != nil {
 		return BillingReservation{}, fmt.Errorf("calculate uncovered request cost: %w", err)
 	}
+	if allowOverdraft && billingPositive(remaining) {
+		// Only charge the overage after all bound sources have paid. Later cash
+		// credits can offset the debt, while its allocation has no bound lot.
+		balanceAfterBoundCash, err := billingSubtract(accountBalance, cashCharged)
+		if err != nil {
+			return BillingReservation{}, err
+		}
+		if err := debitBillingCashBalanceLotsTx(ctx, tx, reservation.UserID, balanceAfterBoundCash, remaining); err != nil {
+			return BillingReservation{}, err
+		}
+		allocationOrder++
+		if _, err := tx.ExecContext(ctx, `INSERT INTO billing_charge_allocations
+			(request_id,allocation_order,source_type,amount_usd,created_at)
+			VALUES ($1,$2,'cash',$3::numeric,$4)`, requestID, allocationOrder, remaining, at); err != nil {
+			return BillingReservation{}, mapDBError("record cash overdraft allocation", err)
+		}
+		if charged, err = billingAdd(charged, remaining); err != nil {
+			return BillingReservation{}, err
+		}
+		if cashCharged, err = billingAdd(cashCharged, remaining); err != nil {
+			return BillingReservation{}, err
+		}
+		remaining = "0.000000000000"
+	}
 	cost, err := billingAdd(charged, remaining)
 	if err != nil {
 		return BillingReservation{}, err
@@ -2445,16 +2359,13 @@ func settleBillingTx(ctx context.Context, tx *sql.Tx, requestID string, at time.
 		// The user's own account: the cost is recorded, nothing is owed.
 		remaining = "0.000000000000"
 	}
-	var balanceAfter string
 	personalCharged, err := billingSubtract(charged, groupCharged)
 	if err != nil {
 		return BillingReservation{}, err
 	}
-	if err := tx.QueryRowContext(ctx, `
-		UPDATE billing_accounts SET balance_usd = balance_usd - $2::numeric, updated_at = $3
-		WHERE user_id = $1 AND balance_usd >= $2::numeric
-		RETURNING balance_usd::text`, reservation.UserID, cashCharged, at).Scan(&balanceAfter); err != nil {
-		return BillingReservation{}, mapDBError("debit billing account", err)
+	balanceAfter, err := recordBillingCashDebitTx(ctx, tx, reservation.UserID, cashCharged, at)
+	if err != nil {
+		return BillingReservation{}, err
 	}
 	var ledgerRequestedAt, ledgerActualModel, ledgerCacheWriteTokens any
 	var ledgerCacheWriteMode, ledgerRequestedTier, ledgerActualTier any

@@ -19,6 +19,7 @@ type BillingFundingSource struct {
 	SubscriptionID string `json:"subscription_id,omitempty"`
 	PeriodID       string `json:"period_id,omitempty"`
 	CashLotCutoff  int64  `json:"cash_lot_cutoff,omitempty"`
+	AllowOverdraft bool   `json:"allow_overdraft,omitempty"`
 	Priority       int    `json:"priority"`
 	PeriodDays     int    `json:"period_days,omitempty"`
 	RemainingUSD   string `json:"remaining_usd"`
@@ -140,7 +141,10 @@ func snapshotBillingFundingTx(ctx context.Context, tx *sql.Tx, userID, model str
 			return nil, nil, mapDBError("read cash model scope", err)
 		}
 		if cashAllowed {
-			sources = append(sources, BillingFundingSource{SourceType: "cash", CashLotCutoff: *cashCutoff, Priority: cashPriority, RemainingUSD: balance})
+			sources = append(sources, BillingFundingSource{
+				SourceType: "cash", CashLotCutoff: *cashCutoff, AllowOverdraft: true,
+				Priority: cashPriority, RemainingUSD: balance,
+			})
 		}
 	}
 	if err := sortBillingFundingSources(sources); err != nil {
@@ -211,7 +215,7 @@ func billingSettlementSources(reservation BillingReservation) ([]BillingFundingS
 			key := source.PeriodID
 			switch source.SourceType {
 			case "subscription":
-				if source.PeriodID == "" || source.SubscriptionID == "" || source.CashLotCutoff != 0 {
+				if source.PeriodID == "" || source.SubscriptionID == "" || source.CashLotCutoff != 0 || source.AllowOverdraft {
 					return nil, fmt.Errorf("invalid subscription funding snapshot: %w", ErrConflict)
 				}
 			case "cash":

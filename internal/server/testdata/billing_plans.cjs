@@ -77,6 +77,13 @@ function dashboard(role = "member", sub = subscription) {
     return form;
   };
   const purchase = createForm("billing-purchase-form", ["period_count", "confirmed"], "billing-purchase-dialog");
+  const refund = createForm("billing-refund-form", ["confirmed"], "billing-refund-dialog");
+  const refundConfirm = new Element("button"); refundConfirm.type = "submit"; refundConfirm.id = "billing-refund-confirm"; refund.append(refundConfirm);
+  const refundClose = new Element("button"); refundClose.dataset.close = ""; refund.append(refundClose);
+  const refundSummary = node("billing-refund-summary", "p");
+  const refundTitle = node("billing-refund-title", "h2");
+  node("billing-plan-message", "p");
+  node("billing-subscriptions");
   const editor = createForm("billing-plan-form", ["name", "price_usd", "tier", "period_days", "allowance_usd", "min_period_count", "active", "reason", "channel_id"], "billing-plan-dialog");
   for (const tier of ["day", "week", "month"]) {
     const form = createForm(`billing-subscription-${tier}`, ["quota_usd", "period_count", "reason"]);
@@ -94,6 +101,7 @@ function dashboard(role = "member", sub = subscription) {
     request: async (url, options) => {
       if (!options?.method) {
         reads.push(url);
+        if (url.endsWith("/refund")) return structuredClone(context.refundQuote);
         if (url === "/admin/billing/channels") return {channels: [channel, customChannel]};
         // The catalog carries the official discount only when a test sets one.
         const catalog = {plans: [structuredClone(plan)]};
@@ -110,8 +118,9 @@ function dashboard(role = "member", sub = subscription) {
   run(`state = {user: {id: "self", role}, recently_verified: true}; billingUserID = "self";
     billingDetail = {user: state.user, cash_balance_usd: "100", subscriptions: initialSub ? [initialSub] : []};
     billingPlans = [initialPlan]; const productionAPI = api; api = request; let refreshes = 0;
-    refreshBillingPlanData = async () => { refreshes++; return true; }; notice = () => {}; loadFormModelPicker = () => {}; selectedPickerModels = () => ["gpt-a"];`);
-  return {run, context, writes, reads, confirmations, node, purchase, editor, discountForm,
+    refreshBillingPlanData = async () => { refreshes++; return true; }; loadBillingDetail = async () => true;
+    notice = () => {}; loadFormModelPicker = () => {}; selectedPickerModels = () => ["gpt-a"];`);
+  return {run, context, writes, reads, confirmations, node, purchase, refund, editor, discountForm,
     controls: (selector) => root.querySelectorAll(selector),
     open: (kind = "purchase") => run(`openBillingPurchase(initialPlan, "${kind}", "${kind}" === "renewal" ? initialSub : null)`),
     confirm: () => { purchase.elements.confirmed.checked = true; },
@@ -142,6 +151,41 @@ test("only platform plan quotes display channel rates and omit closed model fami
 test("cumulative purchased periods are preserved without imposing a 99-period total", () => {
   const page = dashboard("owner", {...subscription, period_count: 198});
   assert.equal(page.run('billingPeriodProgress(initialSub)'), "当前第 4/198 个周期");
+});
+
+test("subscription refund confirms the server quote and retries with the same operation", async () => {
+  const page = dashboard();
+  page.context.refundQuote = {subscription_id: "sub-one", quote_token: "quote-1", period_count: 3,
+    min_period_count: 2, amount_usd: "25.000000000000", current_period_refund_tenths: 8,
+    future_period_count: 2, eligible: true};
+  page.run("renderBillingSubscriptions(billingDetail)");
+  assert.equal(page.node("billing-subscriptions").querySelector("[data-billing-refund]")?.textContent, "申请退款");
+  await page.run('openBillingRefund("sub-one")');
+  assert.match(page.node("billing-refund-summary").textContent, /当前周期退 80%.*全额退回 2 期.*25/);
+  page.refund.elements.confirmed.checked = true;
+  let calls = 0;
+  page.context.response = async () => {
+    calls++;
+    if (calls === 1) { const error = new Error("network failure"); error.network = true; throw error; }
+    return {quote: {amount_usd: "25.000000000000"}, balance_usd: "125.000000000000", subscription, ledger: {}};
+  };
+  await page.run("submitBillingRefund()");
+  assert.equal(page.writes.length, 1);
+  const firstBody = JSON.parse(page.writes[0].body);
+  assert.equal(firstBody.quote_token, "quote-1");
+  assert.ok(firstBody.operation_id);
+  await page.run("submitBillingRefund()");
+  assert.equal(page.writes.length, 2);
+  assert.deepEqual(JSON.parse(page.writes[1].body), firstBody);
+});
+
+test("deleted plan subscriptions retain a refund entry point through their purchase snapshot", () => {
+  const deletedPlanSubscription = {...subscription, plan: null, entitlements: [{plan: structuredClone(plan)}]};
+  const page = dashboard("member", deletedPlanSubscription);
+  page.run("renderBillingSubscriptions(billingDetail)");
+  const refundButton = page.node("billing-subscriptions").querySelector("[data-billing-refund]");
+  assert.equal(refundButton?.dataset.billingRefund, "sub-one");
+  assert.equal(refundButton?.textContent, "申请退款");
 });
 
 test("manual, same-plan and other-plan purchases create independent subscriptions", async () => {

@@ -344,6 +344,12 @@ func (s *Server) billingStoreError(w http.ResponseWriter, r *http.Request, opera
 		httpx.WriteError(w, r, http.StatusConflict, "invalid_request_error", "official_discount_changed", "官方折扣已变更，请刷新后重新确认价格")
 	case errors.Is(err, store.ErrBillingPlanChanged):
 		httpx.WriteError(w, r, http.StatusConflict, "invalid_request_error", "billing_plan_changed", "套餐或订阅配置已变更，或续费绑定已失效；请刷新后重新确认")
+	case errors.Is(err, store.ErrBillingRefundQuoteChanged):
+		httpx.WriteError(w, r, http.StatusConflict, "invalid_request_error", "billing_refund_quote_changed", "退款金额或周期已变化，请刷新报价后重新确认")
+	case errors.Is(err, store.ErrBillingRefundPendingUsage):
+		httpx.WriteError(w, r, http.StatusConflict, "invalid_request_error", "billing_refund_pending_usage", "当前周期有请求正在结算，请稍后刷新报价")
+	case errors.Is(err, store.ErrBillingRefundIneligible):
+		httpx.WriteError(w, r, http.StatusConflict, "invalid_request_error", "billing_refund_ineligible", "当前订阅没有符合退款条件的周期")
 	case errors.Is(err, store.ErrConflict):
 		httpx.WriteError(w, r, http.StatusConflict, "invalid_request_error", "billing_operation_conflict", "operation_id 已用于不同的账务操作")
 	case errors.Is(err, store.ErrInvalid):

@@ -57,6 +57,9 @@ async function main() {
         if (url.pathname === "/admin/state") return send(session);
         if (url.pathname === "/admin/billing/plans") return send({plans});
         if (url.pathname === "/admin/billing/channels") return send({channels: [channel]});
+        if (url.pathname.endsWith("/refund")) return send({subscription_id: "sub-one", quote_token: "synthetic-refund-quote",
+          period_count: 3, min_period_count: 1, amount_usd: "35.000000000000", current_period_refund_tenths: 8,
+          future_period_count: 2, eligible: true});
         if (url.pathname === "/admin/billing/me") return send(billing());
         if (url.pathname === `/admin/billing/users/${other.id}`) return send(billing(other));
         if (url.pathname === "/admin/billing/users") return send({users: [owner, other].map((user) => ({...user, cash_balance_usd: "128"}))});
@@ -105,6 +108,11 @@ async function main() {
     assert.equal(await page.locator('[data-subscription-id="sub-two"] .subscription-models').textContent(), "适用模型：Claude 全系、gemini-example");
     assert.equal(await page.locator('#billing-plans-panel').isVisible(), false);
     await snapshot("subscriptions-desktop");
+    await page.locator('[data-billing-refund="sub-one"]').click();
+    await page.waitForFunction(() => byId("billing-refund-confirm") && !byId("billing-refund-confirm").disabled);
+    assert.match(await page.locator("#billing-refund-summary").textContent(), /当前周期退 80%.*全额退回 2 期/);
+    await snapshot("subscription-refund-desktop");
+    await page.locator("#billing-refund-dialog [data-close]").click();
     await page.locator('[data-billing-priority="cash"]').fill("2");
     await page.locator('[data-billing-priority-save="cash"]').click(); await settled();
     assert.equal(writes.at(-1).path, "/admin/billing/me/cash/preferences"); assert.equal(writes.at(-1).body.priority, 2);
@@ -116,14 +124,14 @@ async function main() {
     assert.match(await page.locator("#billing-purchase-summary").textContent(), /追加权益生效.*2099/);
     assert.match(await page.locator("#billing-purchase-summary").textContent(), /每期额度：US\$100.*保留本周期和剩余额度/);
     await snapshot("renewal-entitlements-desktop");
-    await page.locator('[name="confirmed"]').check(); await page.locator("#billing-purchase-submit").click(); await settled();
+    await page.locator('#billing-purchase-form [name="confirmed"]').check(); await page.locator("#billing-purchase-submit").click(); await settled();
     assert.equal(writes.at(-1).path, "/admin/billing/me/subscriptions/sub-one/renewals"); assert.equal(writes.at(-1).body.subscription_config_version, 8);
     assert.equal(subscriptions[0].remaining_usd, "61.25");
     await page.evaluate(() => { location.hash = "plans"; }); await page.waitForSelector('[data-section="plans"]:visible'); await settled();
     await snapshot("plans-desktop");
     await page.locator('[data-billing-buy="plan-one"]').click();
     assert.match(await page.locator("#billing-purchase-warning").textContent(), /新增独立订阅/);
-    await page.locator('[name="confirmed"]').check(); loseResponse = true;
+    await page.locator('#billing-purchase-form [name="confirmed"]').check(); loseResponse = true;
     await page.locator("#billing-purchase-submit").click(); await settled();
     assert.match(await page.locator("#billing-purchase-form .form-message").textContent(), /原请求和操作 ID 已保留/);
     const original = writes.at(-1).raw;
@@ -212,6 +220,10 @@ async function main() {
 
     await page.setViewportSize({width: 390, height: 844});
     await page.evaluate(() => { window.scrollTo(0, 0); }); await snapshot("subscriptions-mobile");
+    await page.locator('[data-billing-refund="sub-one"]').click();
+    await page.waitForFunction(() => byId("billing-refund-confirm") && !byId("billing-refund-confirm").disabled);
+    await snapshot("subscription-refund-mobile");
+    await page.locator("#billing-refund-dialog [data-close]").click();
     await page.locator('[data-subscription-id="sub-one"]').evaluate((card) => window.scrollTo(0, card.getBoundingClientRect().top + window.scrollY - 85)); await snapshot("subscription-cards-mobile");
     await page.evaluate(() => openBillingPlanEditor(billingPlans[0])); await pickerReady("#billing-plan-models");
     await page.locator('#billing-plan-models input[type="search"]').fill("gemini");

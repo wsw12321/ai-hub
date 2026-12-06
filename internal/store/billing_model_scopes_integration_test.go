@@ -175,10 +175,12 @@ func TestBillingModelScopesPostgresIntegration(t *testing.T) {
 		len(reservation.OrderedFundingSources) != 1 || reservation.OrderedFundingSources[0].SourceType != "subscription" {
 		t.Fatalf("subscription funding inherited unrelated model scope: %+v %v", reservation, err)
 	}
-	complete(reservation.RequestID, "scope-a", 1_000_000)
-	if _, err := s.SettleBilling(ctx, reservation.RequestID, now.Add(time.Second)); err != nil {
+	complete(reservation.RequestID, "scope-a", 2_000_000)
+	settled, err = s.SettleBilling(ctx, reservation.RequestID, now.Add(time.Second))
+	if err != nil {
 		t.Fatal(err)
 	}
+	groupBillingAssertSplit(t, settled, "0", "1", "1")
 	billingIntegrationAssertAllocations(t, ctx, s, reservation.RequestID,
 		[]string{"subscription"}, []string{"1.000000000000"})
 	var auditCount, ledgerCount int

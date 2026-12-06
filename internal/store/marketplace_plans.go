@@ -706,12 +706,9 @@ func recordPlanSaleTx(ctx context.Context, tx *sql.Tx, params BillingWriteParams
 		PeriodCount: count, GrossUSD: gross, CommissionRate: rate, CommissionUSD: commission, NetUSD: net, CreatedAt: params.At}
 	var sellerEntry any
 	if billingPositive(net) {
-		var balance string
-		var sequence int64
-		if err := tx.QueryRowContext(ctx, `UPDATE billing_accounts SET balance_usd = balance_usd + $2::numeric,
-				next_cash_lot_sequence = next_cash_lot_sequence + 1, updated_at = $3
-			WHERE user_id = $1 RETURNING balance_usd::text, next_cash_lot_sequence - 1`, seller, net, params.At).Scan(&balance, &sequence); err != nil {
-			return sale, mapDBError("credit seller balance", err)
+		credit, err := creditBillingCashTx(ctx, tx, seller, net, params.At)
+		if err != nil {
+			return sale, err
 		}
 		snapshot, err := json.Marshal(map[string]any{"sale": sale})
 		if err != nil {
@@ -723,13 +720,11 @@ func recordPlanSaleTx(ctx context.Context, tx *sql.Tx, params BillingWriteParams
 		if err := tx.QueryRowContext(ctx, `INSERT INTO billing_ledger_entries
 				(user_id, entry_type, amount_usd, cash_delta_usd, balance_after_usd, reason, created_at, transaction_snapshot)
 			VALUES ($1,'plan_sale_income',$2::numeric,$2::numeric,$3::numeric,$4,$5,$6) RETURNING id`,
-			seller, net, balance, "套餐销售收入："+plan.Name, params.At, snapshot).Scan(&entryID); err != nil {
+			seller, net, credit.BalanceUSD, "套餐销售收入："+plan.Name, params.At, snapshot).Scan(&entryID); err != nil {
 			return sale, mapDBError("record plan sale income", err)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO billing_cash_credit_lots
-				(user_id, lot_sequence, source_ledger_entry_id, original_usd, remaining_usd, created_at)
-			VALUES ($1,$2,$3,$4::numeric,$4::numeric,$5)`, seller, sequence, entryID, net, params.At); err != nil {
-			return sale, mapDBError("create plan sale credit lot", err)
+		if err := credit.recordLot(ctx, tx, entryID); err != nil {
+			return sale, err
 		}
 		sellerEntry = entryID
 	}

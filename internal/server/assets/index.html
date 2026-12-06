@@ -1859,6 +1859,16 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
     </form>
   </dialog>
 
+  <dialog id="billing-refund-dialog" aria-labelledby="billing-refund-title">
+    <form id="billing-refund-form">
+      <div class="dialog-heading"><p class="eyebrow">SUBSCRIPTION REFUND</p><h2 id="billing-refund-title">退款订阅</h2><p>退款会立即返还到现金余额，并撤销对应周期的订阅权益。</p></div>
+      <p id="billing-refund-summary" class="billing-purchase-summary" aria-live="polite">正在计算可退款金额…</p>
+      <label class="billing-purchase-confirm"><input name="confirmed" type="checkbox" required><span>我已核对退款周期和金额，确认申请退款。</span></label>
+      <p class="form-message hidden" role="alert"></p>
+      <div class="actions"><button type="button" class="secondary" data-close>关闭</button><button id="billing-refund-confirm" type="submit" disabled>确认退款</button></div>
+    </form>
+  </dialog>
+
   <dialog id="billing-subscription-dialog" aria-labelledby="billing-subscription-title">
     <form id="billing-subscription-form" class="billing-subscription-form">
       <div class="dialog-heading"><h2 id="billing-subscription-title">新增独立订阅</h2></div>
