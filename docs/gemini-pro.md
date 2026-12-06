@@ -6,38 +6,19 @@
 > 命令行登录与回滚步骤都已不可用。当前流程见[兼容层升级规程](compatibility-upgrades.md)和
 > [运维手册](operations.md#cpa-插件镜像的升级与回退)。
 
-当前默认链路为客户端 → Gateway → CPA v8.0.59 → Antigravity。Gateway 管理模型和账号权限、并发、
-配额与账单，CPA 管理 OAuth、供应商协议和刷新。`antigravity-bridge` 仅用于受控 legacy 回滚，
-不会随默认部署启动。当前升级步骤见 [CPA 切换与回滚](cpa-v8-cutover.md)。
+当前默认链路为客户端 → Gateway → CPA v8.1.17 → Antigravity。Gateway 管理模型和账号权限、并发、
+配额与账单，CPA 管理 OAuth、供应商协议和刷新。当前升级步骤见 [兼容层升级规程](compatibility-upgrades.md)。
 
 ## 当前 CPA 模型目录
 
-Antigravity 当前最多公开以下五个精确 ID，默认模型为 `gemini-3.8-flash-high`。实际 `/v1/models`
-结果还必须通过价格、用户权限、API Key allowlist 与可用账号能力的交集检查。
+Antigravity 默认使用 `gemini-3.8-flash-high`。十个已审 ID 为 `gemini-3-flash`、`gemini-3.1-flash-lite`、`gemini-3.5-flash-lite`、
+`gemini-3.8-flash-high`、`gemini-4-argon-high`、`gemini-3.1-pro-low`、`gemini-3.6-flash-high`、
+`gemini-3.7-flash`、`gemini-4-argon` 和 `gemini-pro-agent`。
+后五个由 CPA 根据 Antigravity OAuth 账号的发现结果注册。`/v1/models` 仅列出已定价、用户和 Key
+获准访问且有可用账号的模型。
 
-| 模型 ID | Standard 输入 / 缓存读取 / 输出（美元／百万 tokens） |
-| --- | ---: |
-| `gemini-3-flash` | 0.50 / 0.05 / 3 |
-| `gemini-3.8-flash-high` | 0.75 / 0.075 / 3.75 |
-| `gemini-3.1-flash-lite` | 0.25 / 0.025 / 1.50 |
-| `gemini-3.5-flash-lite` | 0.30 / 0.03 / 2.50 |
-| `gemini-4-argon-high` | 2 / 0.10 / 10 |
-
-以上价格于 2026-10-17 核对 [Google 官方定价](https://ai.google.dev/gemini-api/docs/pricing)，
-Argon-high 对应 `gemini-4-argon` API 家族，最大输入和最大完成均为 1,048,576，缓存写入包含
-在普通输入中。Argon 当前价格持续至 2026-11-30，2026-12-01 起官方已公布的输入／缓存读取／输出为
-`4 / 0.20 / 20`；Gemini 3.8 Flash 当前价格持续至 2026-12-31，2027-01-01 起为 `1.50 / 0.15 / 7.50`。
-Gateway 不会自动切价，须在对应日期前重新核对并更新配置。费用是本地 API 等价计费，不表示 Antigravity 订阅产生按量费用。
-上游目录包含的媒体和
-web search 能力不代表 Gateway 已开放相应请求；当前 Antigravity 请求仍只支持文本、流式输出与客户端函数工具。
-
-基础 `gemini-4-argon` 属于上游 `gemini` provider，四个 Muse Wonder ID 属于 `meta` provider。
-这两个 provider 本次均未接入，基础 Argon 和 Muse 没有价格、默认权限或新请求路由，不出现在公开目录中。
-
-v8.0.30 的完整升级只新增 `claude-haiku-5-5` 和 `gemini-4-argon-high`；Haiku 走 Anthropic Messages，
-不属于上述 Antigravity 集合。五个上游删除模型退出活动目录：`gemini-pro-agent`、`gemini-3.1-pro-low`、
-`gemini-3.6-flash-high`、`gemini-3.7-flash-high` 和 `gemini-3.7-flash`。这些旧名称的 usage、账单快照和
-权限记录保留，新请求被拒绝；不会改写受限 API Key allowlist。
+Antigravity 路径支持文本、流式输出与客户端函数工具。Gateway 的等价用量价格与 Google 公布的
+API 价格变动日期见 [CPA 原生模型与定价](cpa-native-models.md#v8117-antigravity-目录与价格)。
 
 ## 当前请求与升级
 
@@ -53,22 +34,14 @@ v8.0.30 的完整升级只新增 `claude-haiku-5-5` 和 `gemini-4-argon-high`；
 必须完整保留。当前 AGY 客户端兼容名称和参数限制见 [客户端配置](client-config.md#agy-cli)，
 旧 bridge 的 Pro preview/Medium 别名规则不适用于默认 CPA 路径。
 
-升级时保存完整价格 before/applied 快照，执行离线合并，再由新版 Gateway 执行一次
-`0035_cpa_v8_0_30_model_catalog.sql`。迁移初始化两个新增模型权限并保存配置快照，缺失倍率继续为 1，
-历史 usage、账单、订阅模型范围和 API Key allowlist 保持原值。完整操作见
-[原生模型与定价迁移](cpa-native-models.md)，不能用示例覆盖已有汇率和其它模型价格。
-仅同步现有模型的官方现价时，使用[官方价格同步流程](operations.md#同步当前官方-api-价格)，同时核对数据库覆盖价和倍率。
-
-回滚保留包含 `0035` 的兼容 Gateway；配置恢复仅比较本次 before/applied 快照，不叠加旧 `0025`。
-若需要 legacy bridge，按 [受控回滚步骤](cpa-v8-cutover.md#回滚) 转换最新凭据，确保只有一个 Google
-刷新进程。Haiku 5.5、Argon-high 在旧链路不可用时隐藏或拒绝，不以其它模型替代。
+Gateway 启动时同步已审模型目录。配置了显式模型路由的部署以 `ANTIGRAVITY_MODEL_ROUTES_JSON`
+列出的 ID 为准。用量价格随镜像内置目录更新，支持按部署覆盖同一模型的价格和汇率。
+[用量价格目录](operations.md#用量价格目录)
 
 ## Legacy bridge：历史实现与受控回滚参考
 
 以下保留旧 bridge / CPA v7 的实现、CLI 版本、七模型目录及 `0023` 迁移说明，用于历史排障。
-其中旧模型、别名、路由和价格不属于当前 CPA 公开目录。启用 bridge 必须先完成上方链接中的受控回滚，
-并以实际兼容构建、[按所选 legacy 路由过滤后的价格目录](cpa-native-models.md#条件恢复快照与-legacy-bridge-配置)
-与账号能力的交集决定可用模型；不要直接将以下历史配置复制到默认部署。
+这一节记录旧版本的模型、别名、路由和价格。当前账号配置以本页开头的 CPA 步骤为准。
 
 Gateway 使用 Google 官方 AGY 的精确模型名，独立 `antigravity-bridge` 将请求模型
 原样传给 `agy --model`，并校验 CLI 返回的模型名。CLI 固定为 `1.2.4`；安装包 URL

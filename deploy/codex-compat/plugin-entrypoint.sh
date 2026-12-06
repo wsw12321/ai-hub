@@ -111,13 +111,11 @@ auth-dir: "${auth_dir}"
 # a direct connection, when a credential's proxy is missing or unusable; with
 # neither configured the fallback is a direct connection, which this network
 # refuses. An account's egress therefore fails closed.
-# An Antigravity account serves the five Gemini models the Gateway reviewed
-# and prices, and nothing else. CPA's catalog for the provider also names
-# Claude, GPT and image models; left registered, an Antigravity credential
-# would become a candidate for another provider's model. Gemini models CPA
-# added after the review (v8.0.69: Flash Tiered, Carbon, Hydrogen) stay out
-# until they are reviewed and priced. The rule is checked against the catalog
-# this binary embeds when the image is built.
+# Gateway authorizes and prices a reviewed set of Gemini models. CPA's
+# embedded and discovered catalogs can also name Claude, GPT and image
+# models. Excluding them prevents an Antigravity credential from becoming a
+# candidate for another provider's model. Known unreviewed Gemini models also
+# stay out. The image build tests this rule against real CPA registration.
 oauth-excluded-models:
   antigravity:
     - "claude-*"

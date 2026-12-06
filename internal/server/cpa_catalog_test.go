@@ -31,13 +31,13 @@ func TestCPAV830CatalogIntersectsPricingPermissionsKeyAndUpstream(t *testing.T) 
 	}{
 		{name: "both authorized", enabled: []string{haiku, argon}, want: []string{haiku, argon}},
 		{name: "restricted key", enabled: []string{haiku, argon}, key: []string{haiku}, want: []string{haiku}},
-		{name: "old key gains no new model", enabled: []string{haiku, argon}, key: []string{"gemini-pro-agent"}, want: []string{}},
+		{name: "old key gains no new model", enabled: []string{haiku, argon}, key: []string{"gemini-3.7-flash-high"}, want: []string{}},
 		{name: "user permission still required", enabled: []string{argon}, key: []string{haiku, argon}, want: []string{argon}},
 		{name: "route still required", enabled: []string{haiku, argon}, noRoute: true, want: []string{haiku}},
 		{name: "account capability still required", enabled: []string{haiku, argon}, upstream: []string{argon}, want: []string{argon}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repository := &fakeModelAccessRepository{enabledModels: append([]string{"gemini-pro-agent", "gemini-4-argon", "muse-wonder-1.0"}, tc.enabled...)}
+			repository := &fakeModelAccessRepository{enabledModels: append([]string{"gemini-3.7-flash-high", "gemini-4-argon", "muse-wonder-1.0"}, tc.enabled...)}
 			for _, model := range pricing.ManageableModelNames() {
 				repository.models = append(repository.models, store.ModelAccessModel{Model: model})
 			}
@@ -52,7 +52,7 @@ func TestCPAV830CatalogIntersectsPricingPermissionsKeyAndUpstream(t *testing.T) 
 			}
 			upstreamModels := tc.upstream
 			if upstreamModels == nil {
-				upstreamModels = []string{haiku, argon, "gemini-pro-agent", "gemini-4-argon", "muse-wonder-1.0"}
+				upstreamModels = []string{haiku, argon, "gemini-3.7-flash-high", "gemini-4-argon", "muse-wonder-1.0"}
 			}
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/v1/models" || r.Header.Get("Authorization") != "Bearer internal-test" {
@@ -92,7 +92,7 @@ func TestCPAV830CatalogIntersectsPricingPermissionsKeyAndUpstream(t *testing.T) 
 }
 
 func TestCPAV830RemovedModelsRejectBeforeAdmission(t *testing.T) {
-	for _, model := range []string{"gemini-pro-agent", "gemini-3.1-pro-low", "gemini-3.6-flash-high", "gemini-3.7-flash-high", "gemini-3.7-flash", "gemini-4-argon"} {
+	for _, model := range []string{"gemini-3.7-flash-high", "gemini-3.6-flash-medium", "gemini-3.1-pro-high"} {
 		for _, native := range []bool{false, true} {
 			t.Run(model+map[bool]string{false: "/responses", true: "/native"}[native], func(t *testing.T) {
 				h := newResponsesWebSocketTestHarness(t)

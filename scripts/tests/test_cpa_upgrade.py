@@ -133,7 +133,8 @@ class CatalogTests(unittest.TestCase):
 
     def test_unhandled_antigravity_models_follow_the_deployment_rules(self):
         reviewed = sorted(upgrade.reviewed_antigravity(ROOT))
-        self.assertEqual(len(reviewed), 5)
+        self.assertIn("gemini-3.8-flash-high", reviewed)
+        self.assertIn("gemini-pro-agent", reviewed)
         catalog = reviewed + ["claude-sonnet-4-6", "GPT-OSS-120B-medium", "gemini-4-neon-xhigh",
                               "gemini-4-neon-xhigh-preview", "gemini-5-flash"]
         # Exact rules hide only the exact model; "claude-*" and "gpt-*" hide
