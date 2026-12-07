@@ -1,0 +1,21 @@
+[Unit]
+Description=Read the Codex Gateway CPA container logs
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/codex-gateway-cpa-logs.py
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+StandardInput=socket
+StandardOutput=inherit
+StandardError=null
+DynamicUser=yes
+SupplementaryGroups=docker
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+RuntimeMaxSec=30s
+TimeoutStopSec=2s
+MemoryMax=128M

@@ -2781,6 +2781,29 @@ dialog form {
   gap: 1rem;
 }
 
+#cpa-errors-dialog {
+  width: min(42rem, calc(100% - 2rem));
+  overflow-wrap: anywhere;
+}
+
+#cpa-errors-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.cpa-error-detail {
+  border-top: 1px solid var(--line);
+  padding: .8rem 0;
+}
+
+.cpa-error-detail p {
+  margin: .4rem 0;
+  white-space: pre-wrap;
+}
+
+.cpa-error-detail .actions { justify-content: flex-start; }
+
 .billing-plan-pricing,
 #billing-plan-amount-tiers {
   display: grid;

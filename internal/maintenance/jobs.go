@@ -89,7 +89,7 @@ func (r Runner) runOnce(ctx context.Context) {
 	if _, err := r.Store.DeleteUsageRequestsBefore(ctx, now.Add(-90*24*time.Hour), 10_000); err != nil {
 		r.Logger.Warn("usage retention cleanup failed")
 	}
-	if _, err := r.Store.DeleteAuditEventsBefore(ctx, now.Add(-365*24*time.Hour), 10_000); err != nil {
+	if _, err := r.Store.DeleteAuditEventsBefore(ctx, now.Add(-store.AuditRetention), 10_000); err != nil {
 		r.Logger.Warn("audit retention cleanup failed")
 	}
 	if err := r.Store.DeleteQuotaStateBefore(ctx, now.Add(-92*24*time.Hour)); err != nil {

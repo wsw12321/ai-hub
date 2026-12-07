@@ -123,6 +123,14 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      - type: bind
+        source: /run/codex-gateway-cpa-logs
+        target: /run/cpa-logs
+        read_only: true
+        bind:
+          # An empty directory keeps other Gateway functions available when
+          # the optional host log reader has not been installed yet.
+          create_host_path: true
     tmpfs:
       # GATEWAY_REQUEST_SPOOL_LIMIT concurrent 64 MiB request spools plus one
       # body-sized margin for filesystem/accounting overhead and cleanup
@@ -202,6 +210,8 @@ services:
     user: "10001:${GATEWAY_SECRET_GID:-1000}"
     init: true
     environment:
+      # CPA timestamps printed inside retained Docker logs are parsed as UTC.
+      TZ: UTC
       CLIPROXY_AUTH_DIR: /var/lib/cliproxy/oauth
       CLIPROXY_LISTEN_ADDR: 0.0.0.0
       CLIPROXY_PORT: "8317"

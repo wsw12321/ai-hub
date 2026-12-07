@@ -1759,6 +1759,14 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
     </form>
   </dialog>
 
+  <dialog id="cpa-errors-dialog" aria-labelledby="cpa-errors-title" aria-describedby="cpa-errors-account">
+    <div class="dialog-heading"><h2 id="cpa-errors-title">CPA 报错</h2><p id="cpa-errors-account"></p></div>
+    <div class="actions"><button id="cpa-errors-download" type="button" disabled>下载最近 100 条</button><button type="button" class="secondary" data-close autofocus>关闭</button></div>
+    <p id="cpa-errors-status" class="muted" role="status"></p>
+    <div id="cpa-errors-current"></div>
+    <ol id="cpa-errors-list" aria-label="最近报错"></ol>
+  </dialog>
+
   <dialog id="provider-import-dialog" aria-labelledby="provider-import-title">
     <form id="provider-import-form" autocomplete="off">
       <div class="dialog-heading"><h2 id="provider-import-title">导入凭据</h2><p>粘贴 JSON 凭据。只会提交其中的令牌；服务端用它刷新并确认账号身份。</p></div>

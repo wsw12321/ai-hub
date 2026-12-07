@@ -66,6 +66,7 @@ func (p *Plugin) managementRoutes() managementRegistration {
 			managementRoute{http.MethodGet, base + "/funding-layers", "Report the funding layer protocol"},
 			managementRoute{http.MethodGet, base + "/layer-select", "Report the per-layer selection protocol"},
 			managementRoute{http.MethodGet, base + "/concurrency", "Sample active conversations per account"},
+			managementRoute{http.MethodGet, base + "/error-identity", "Resolve one credential's identity in CPA logs"},
 			managementRoute{http.MethodPut, base + "/status", "Enable or disable one account"},
 			managementRoute{http.MethodPut, base + "/egress", "Apply one account's egress binding"},
 		)
@@ -210,6 +211,8 @@ func (p *Plugin) Management(method, path string, query url.Values, body []byte) 
 		return p.listAccounts(provider)
 	case method == http.MethodGet && action == "concurrency":
 		return p.concurrencySnapshot(provider)
+	case method == http.MethodGet && action == "error-identity":
+		return p.accountErrorIdentity(provider, query)
 	case method == http.MethodPut && action == "status":
 		return p.setAccountStatus(provider, query, body)
 	case method == http.MethodPut && action == "egress":
@@ -292,24 +295,16 @@ func (p *Plugin) refreshAccountStatuses(accounts []Account) error {
 	if len(accounts) == 1 {
 		query = url.Values{"auth_index": {accounts[0].AuthIndex}}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), p.cfg.CallbackTimeout)
-	defer cancel()
-	status, data, err := p.cpaManagement(ctx, http.MethodGet, "/v0/management/auth-files", query, nil)
-	if err != nil || status != http.StatusOK {
+	entries, err := p.cpaStatusEntries(query)
+	if err != nil {
 		return ErrUnavailable
 	}
-	var listing struct {
-		Files []AuthEntry `json:"files"`
-	}
-	if json.Unmarshal(data, &listing) != nil {
-		return ErrUnavailable
-	}
-	byIndex := make(map[string]AuthEntry, len(listing.Files))
-	for _, entry := range listing.Files {
+	byIndex := make(map[string]AuthEntry, len(entries))
+	for _, entry := range entries {
 		if _, duplicate := byIndex[entry.AuthIndex]; duplicate {
 			return ErrUnavailable
 		}
-		byIndex[entry.AuthIndex] = entry
+		byIndex[entry.AuthIndex] = entry.AuthEntry
 	}
 	for i := range accounts {
 		account := &accounts[i]
@@ -320,6 +315,24 @@ func (p *Plugin) refreshAccountStatuses(accounts []Account) error {
 		account.Status, account.Disabled, account.Unavailable = entry.Status, entry.Disabled, entry.Unavailable
 	}
 	return nil
+}
+
+type cpaStatusEntry struct {
+	AuthEntry
+	StatusMessage string `json:"status_message"`
+}
+
+func (p *Plugin) cpaStatusEntries(query url.Values) ([]cpaStatusEntry, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), p.cfg.CallbackTimeout)
+	defer cancel()
+	status, data, err := p.cpaManagement(ctx, http.MethodGet, "/v0/management/auth-files", query, nil)
+	var listing struct {
+		Files []cpaStatusEntry `json:"files"`
+	}
+	if err != nil || status != http.StatusOK || json.Unmarshal(data, &listing) != nil || listing.Files == nil {
+		return nil, ErrUnavailable
+	}
+	return listing.Files, nil
 }
 
 func (p *Plugin) listAccounts(provider string) []byte {

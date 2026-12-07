@@ -581,6 +581,9 @@ CPA 生成，插件不自行构造供应商请求：额度取自 CPA 对真实�
 ./scripts/compose.sh ps
 ```
 
+在账号页面查看和下载 CPA 报错，需要安装宿主机只读日志服务。安装和升级步骤见
+[在网页查看 CPA 账号报错](docs/operations.md#在网页查看-cpa-账号报错)。
+
 `ANTIGRAVITY_MODEL_ROUTES_JSON` 留空或设为 `{}` 时启用全部十个已审 Antigravity 模型。显式配置时仅启用列出的模型，上游账号在服务启动后添加。
 
 Codex 与 Gemini 共用 `.env` 中的 `EGRESS_MODE`：`direct`、`relay` 或 `shadowsocks`。

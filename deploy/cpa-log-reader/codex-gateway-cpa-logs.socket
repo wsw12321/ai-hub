@@ -1,0 +1,16 @@
+[Unit]
+Description=Read-only CPA container log socket for Codex Gateway
+
+[Socket]
+ListenStream=/run/codex-gateway-cpa-logs/reader.sock
+SocketMode=0600
+DirectoryMode=0755
+# SocketUser= looks up the user's primary group through the host passwd
+# database. The Gateway's container-only UID need not have a host account.
+ExecStartPost=/usr/bin/chown +10001 /run/codex-gateway-cpa-logs/reader.sock
+Accept=yes
+MaxConnections=4
+Backlog=4
+
+[Install]
+WantedBy=sockets.target

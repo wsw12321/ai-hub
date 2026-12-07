@@ -154,6 +154,7 @@ func (s *Server) tenantProviderRoutes() {
 	provider := func(h http.HandlerFunc) http.Handler { return s.tenantProvider(h) }
 
 	s.mux.Handle("GET /admin/me/providers", read(s.limitTenant("providers", 30, time.Minute, http.HandlerFunc(s.myProviders))))
+	s.mux.Handle("GET /admin/me/providers/{id}/cpa-errors", read(s.limitTenant("cpa-errors", 20, time.Minute, http.HandlerFunc(s.accountCPAErrors))))
 	s.mux.Handle("GET /admin/me/providers/{provider}/concurrency", read(provider(s.upstreamAccountConcurrency)))
 	s.mux.Handle("POST /admin/me/providers/{provider}/oauth", write(s.limitTenant("oauth", 10, time.Minute, provider(s.cpaOAuthBegin))))
 	s.mux.Handle("GET /admin/me/providers/oauth/{id}/status", read(http.HandlerFunc(s.cpaOAuthStatus)))
@@ -195,6 +196,7 @@ func (s *Server) tenantProviderRoutes() {
 		return s.browserOrigin(s.requireRecentVerification(s.ownerOnly(h)))
 	}
 	s.mux.Handle("GET /admin/tenant-providers", ownerRead(s.tenantProvidersJSON))
+	s.mux.Handle("GET /admin/upstream-accounts/{id}/cpa-errors", ownerRead(s.accountCPAErrors))
 	s.mux.Handle("PUT /admin/tenant-providers/{id}/suspension", ownerWrite(s.setTenantProviderSuspension))
 	s.mux.Handle("DELETE /admin/tenant-providers/egress-servers/{id}", ownerWrite(s.deleteTenantEgressServer))
 	for _, path := range []string{"upstream-accounts", "antigravity-accounts", "anthropic-accounts"} {

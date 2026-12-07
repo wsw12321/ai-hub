@@ -538,6 +538,26 @@ func TestAccountManagement(t *testing.T) {
 		}
 	}
 
+	// The ordinary OAuth filename is reusable. Its history starts at the
+	// actual credential's mtime and the result must identify only account b.
+	file := h.files[b.name]
+	info, err := os.Stat(filepath.Join(h.authDir, file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, body = h.management(http.MethodGet, base+"/error-identity?id="+b.id, managementKey, "")
+	var identity struct {
+		AccountID  string    `json:"account_id"`
+		Provider   string    `json:"provider"`
+		AuthFile   string    `json:"auth_file"`
+		ValidSince time.Time `json:"valid_since"`
+	}
+	if status != http.StatusOK || json.Unmarshal([]byte(body), &identity) != nil ||
+		identity.AccountID != b.id || identity.Provider != "codex" || identity.AuthFile != file ||
+		!identity.ValidSince.Equal(info.ModTime()) {
+		t.Fatalf("error identity: %d %s (expected %s since %s)", status, body, file, info.ModTime())
+	}
+
 	// Disabling an account takes it out of allocation at once and durably.
 	status, body = h.management(http.MethodPut, base+"/status?id="+a.id, managementKey, `{"enabled":false}`)
 	if status != http.StatusOK || !strings.Contains(body, `"gateway_manual_status":"manual_disabled"`) || !strings.Contains(body, `"status":"unavailable"`) {
