@@ -2577,6 +2577,10 @@ code {
   font-weight: 750;
 }
 
+.billing-ledger-summary small { display: block; color: var(--muted); }
+.billing-ledger-amounts { grid-column: 3 / -1; }
+.billing-ledger-amounts > * { display: inline-block; margin-inline-end: 1rem; }
+
 .billing-pagination {
   display: flex;
   justify-content: flex-end;

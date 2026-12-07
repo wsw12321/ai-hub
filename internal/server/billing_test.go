@@ -189,11 +189,11 @@ func TestBillingStateResponseKeepsMoneyAsJSONStrings(t *testing.T) {
 			RemainingUSD: "8.000000000000", PeriodCount: 2, CurrentPeriodNumber: 1,
 			ExpiresAt: &expiresAt, PeriodStartsAt: &now, PeriodEndsAt: &now,
 		}},
-		Ledger: []store.BillingLedgerEntry{{
+		Ledger: []store.BillingLedgerRow{{BillingLedgerEntry: &store.BillingLedgerEntry{
 			ID: 1, EntryType: "recharge", AmountUSD: "12.340000000000",
 			CashDeltaUSD: "12.340000000000", CreatedAt: now,
 			UpstreamAccountID: &upstreamAccountID,
-		}},
+		}}},
 	}
 	raw, err := json.Marshal(billingStateResponse(state, 50, 0))
 	if err != nil {

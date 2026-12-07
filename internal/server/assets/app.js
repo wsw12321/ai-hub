@@ -1531,6 +1531,7 @@ function handleUnauthorized() {
   resetModelPrices();
   globalUserSearch?.reset();
   recoveryUserSearch?.reset();
+  byId("billing-ledger-fold").checked = true;
   byId("billing-ledger-page").textContent = "—";
   byId("billing-ledger-prev").disabled = true;
   byId("billing-ledger-next").disabled = true;
@@ -4145,6 +4146,21 @@ function renderBillingSubscriptions(detail) {
   container.replaceChildren(...(cards.length ? cards : [emptyState("当前没有有效订阅。可前往套餐页面购买。") ]));
 }
 
+function usageChargeSummaryRow(summary) {
+  const last = formatDateTime(summary.last_at);
+  const first = formatDateTime(summary.first_at);
+  const time = element("td", {}, element("span", {text: last}));
+  if (first !== last) time.append(element("small", {text: `始于 ${first}`}));
+  const money = element("td", {className: "billing-ledger-amounts", attributes: {colspan: 3}},
+    element("strong", {text: `总扣费 ${formatUSD(summary.charged_usd)}`}),
+    element("span", {text: `订阅扣费 ${formatUSD(summary.subscription_usd)}`}),
+    element("span", {text: `余额扣费 ${formatUSD(summary.cash_usd)}`}),
+    element("span", {text: `未覆盖 ${formatUSD(summary.uncovered_usd)}`}));
+  if (decimalUnits(summary.group_usd) > 0n) money.append(element("span", {text: `群组支付 ${formatUSD(summary.group_usd)}`}));
+  return element("tr", {className: "billing-ledger-summary"}, time,
+    element("td", {}, element("span", {text: "请求扣费汇总"}), element("small", {text: `${formatInteger(summary.requests)} 笔请求`})), money);
+}
+
 function renderBillingLedger(detail) {
   const entries = billingEntries(detail);
   const tbody = byId("billing-ledger-rows");
@@ -4153,6 +4169,7 @@ function renderBillingLedger(detail) {
     tbody.replaceChildren(tableMessage(5, "当前页没有账务流水。"));
   } else {
     tbody.replaceChildren(...entries.map((entry) => {
+      if (entry.summary) return usageChargeSummaryRow(entry.summary);
       const type = String(field(entry, "entry_type", "kind", "type") || "");
       const amount = type === "plan_sale_refund" ? field(entry, "cash_delta_usd", "amount_usd")
         : field(entry, "amount_usd", "charged_usd", "actual_cost_usd");
@@ -5290,6 +5307,7 @@ async function loadBillingDetail(userID = selectedBillingUserID(), offset = 0) {
   show("billing-loading");
   setTableBusy(byId("billing-ledger-rows"), 5, "正在加载账务流水…");
   const query = new URLSearchParams({limit: String(billingLedgerPageSize), offset: String(billingLedgerOffset)});
+  if (byId("billing-ledger-fold").checked) query.set("fold_requests", "true");
   try {
     const result = await api(`${billingDetailPath(userID)}?${query}`, undefined, current);
     if (!current()) return;
@@ -14590,6 +14608,9 @@ function bindUI() {
       if (billingDetail) renderBillingAdminValues(billingDetail);
     });
   }));
+  byId("billing-ledger-fold").addEventListener("change", () => {
+    changeBillingLedgerPage(0).catch((error) => notice(friendlyError(error), "error"));
+  });
   for (const [id, fallback] of [["billing-ledger-prev", 0], ["billing-ledger-next", billingLedgerNextOffset]]) {
     const button = byId(id);
     button.addEventListener("click", () => {

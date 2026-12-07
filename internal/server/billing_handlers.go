@@ -59,12 +59,21 @@ func (s *Server) billingUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) writeBillingState(w http.ResponseWriter, r *http.Request, userID string) {
-	limit, offset, err := parseBillingPagination(r.URL.Query())
+	query := r.URL.Query()
+	limit, offset, err := parseBillingPagination(query)
 	if err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, "invalid_request_error", "invalid_pagination", "分页参数无效")
 		return
 	}
-	state, err := s.store.GetBillingState(r.Context(), userID, limit, offset)
+	foldRequests := false
+	if values, ok := query["fold_requests"]; ok {
+		if len(values) != 1 || (values[0] != "true" && values[0] != "false") {
+			httpx.WriteError(w, r, http.StatusBadRequest, "invalid_request_error", "invalid_fold_requests", "折叠参数无效")
+			return
+		}
+		foldRequests = values[0] == "true"
+	}
+	state, err := s.store.GetBillingStateWithLedger(r.Context(), userID, limit, offset, foldRequests)
 	if err != nil {
 		s.billingStoreError(w, r, "get billing state", err)
 		return
