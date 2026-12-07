@@ -7,6 +7,10 @@ import (
 	"time"
 )
 
+// AuditRetention bounds the period for which account ownership transitions can
+// be reconstructed from the audit trail.
+const AuditRetention = 365 * 24 * time.Hour
+
 type AppendAuditEventParams struct {
 	OccurredAt     time.Time
 	ActorUserID    string

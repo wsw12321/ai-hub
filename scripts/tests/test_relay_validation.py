@@ -346,6 +346,10 @@ else:
             "no mount": lambda m: gateway(m).pop("volumes"),
             "shared with CPA": lambda m: m["services"]["codex-compat"].setdefault("volumes", []).append(
                 dict(gateway(m)["volumes"][0])),
+            "writable log socket mount": lambda m: gateway(m)["volumes"][1].update(read_only=False),
+            "Docker socket as log source": lambda m: gateway(m)["volumes"][1].update(source="/run/docker.sock"),
+            "log socket shared with CPA": lambda m: m["services"]["codex-compat"]["volumes"].append(
+                dict(gateway(m)["volumes"][1])),
         }
         for name, mutate in mutations.items():
             with self.subTest(mutation=name):

@@ -288,14 +288,19 @@ jq -e --arg pricing_dir "$pricing_dir" '
   .services.gateway.environment.GATEWAY_USAGE_PRICING_JSON == null and
   .services.gateway.environment.GATEWAY_USAGE_PRICING_OVERRIDE_FILE ==
     "/etc/codex-gateway/pricing/override.json" and
-  (.services.gateway.volumes | length == 1) and
-  (.services.gateway.volumes[0] |
+  (.services.gateway.volumes | length == 2) and
+  any(.services.gateway.volumes[];
     .type == "bind" and .source == $pricing_dir and
     .target == "/etc/codex-gateway/pricing" and .read_only == true) and
+  any(.services.gateway.volumes[];
+    .type == "bind" and .source == "/run/codex-gateway-cpa-logs" and
+    .target == "/run/cpa-logs" and .read_only == true) and
+  ([.services | to_entries[] |
+    select(any(.value.volumes[]?; .source == "/run/codex-gateway-cpa-logs")) | .key]) == ["gateway"] and
   ([.services | to_entries[] |
     select(any(.value.volumes[]?; .source == $pricing_dir)) | .key]) == ["gateway"]
 ' "$tmp" >/dev/null || \
-    fail 'Gateway pricing must come from the image plus the read-only deploy/pricing override directory'
+    fail 'Gateway requires only the read-only deploy/pricing override directory and its dedicated read-only CPA log socket directory'
 pricing_gid=$(jq -r '.services.gateway.user | split(":")[1]' "$tmp")
 # Linux checks only the owner, group or other class that matches the
 # Gateway's uid 10001 and primary group.

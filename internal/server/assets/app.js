@@ -1419,7 +1419,7 @@ async function copyText(value) {
     const temporary = element("textarea", {className: "sr-only"});
     temporary.value = value;
     temporary.readOnly = true;
-    document.body.append(temporary);
+    (document.activeElement?.closest("dialog[open]") || document.body).append(temporary);
     try {
       temporary.select();
       if (!document.execCommand("copy")) throw new Error("浏览器拒绝复制，请手动选择内容。");
@@ -1430,6 +1430,7 @@ async function copyText(value) {
 }
 
 function clearSensitiveDOM() {
+  resetCPAErrors();
   resetEgressServers();
   resetSiteContent();
   resetSiteSettings();
@@ -1448,6 +1449,18 @@ function clearSensitiveDOM() {
   byId("save-secret").textContent = "我已安全保存并关闭";
   setLocalMessage(dialog);
   if (dialog.open) dialog.close();
+}
+
+function downloadTextFile(filename, contents, type) {
+  const url = URL.createObjectURL(new Blob([contents], {type}));
+  const link = element("a", {attributes: {href: url, download: filename}});
+  document.body.append(link);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 }
 
 function handleUnauthorized() {
@@ -2931,15 +2944,7 @@ async function downloadOpenCodeSetup(event) {
     if (!response.ok) throw new Error("下载配置脚本失败，请重试。");
     const script = openCodeSetupScript(await response.text(), location.origin, plan, build, Array.from(draft.models.values()));
     if (!currentOpenCodeSetup(draft)) return;
-    const url = URL.createObjectURL(new Blob([script], {type: "application/octet-stream"}));
-    const link = element("a", {attributes: {href: url, download: "configure-opencode.ps1"}});
-    document.body.append(link);
-    try {
-      link.click();
-    } finally {
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }
+    downloadTextFile("configure-opencode.ps1", script, "application/octet-stream");
     resetOpenCodeSetup();
   } catch (error) {
     if (!currentOpenCodeSetup(draft)) return;
@@ -3044,6 +3049,7 @@ function renderState(value) {
   if (!state.user) throw new Error("管理台状态缺少当前用户信息。");
   const owner = state.user.role === "owner";
   if (previousUser && (previousUser.id !== state.user.id || previousUser.role !== state.user.role)) {
+    resetCPAErrors();
     resetUserUpstreamAccess();
     resetBrowserHandoff();
     closeNavigationDrawer(false);
@@ -11623,6 +11629,7 @@ const providerRefusalMessages = {
 const providerAuthorizationHosts = {codex: "auth.openai.com", anthropic: "claude.ai", antigravity: "accounts.google.com"};
 const ownerTransferPaths = {codex: "upstream-accounts", antigravity: "antigravity-accounts", anthropic: "anthropic-accounts"};
 let myProviders = null;
+let cpaErrorView = null;
 let myProvidersSequence = 0;
 let providerOAuth = null;
 let providerSupplierModels = null;
@@ -11647,6 +11654,89 @@ function egressBase() {
 function providersIdentityCurrent() {
   const generation = identityGeneration;
   return () => generation === identityGeneration && !loggingOut && marketplaceMember();
+}
+
+function cpaErrorsButton(account, member = false) {
+  if (account.credential_kind === "supplier") return null;
+  const button = element("button", {type: "button", className: "secondary", text: "CPA 报错",
+    attributes: {"aria-haspopup": "dialog"}});
+  button.disabled = !account.id;
+  button.addEventListener("click", () => {
+    if (loggingOut || (member ? !marketplaceMember() : state?.user?.role !== "owner")) return;
+    resetCPAErrors();
+    cpaErrorView = {accountID: account.id, member, section: location.hash.slice(1), controller: new AbortController()};
+    byId("cpa-errors-account").textContent = upstreamAccountLabel(account);
+    openDialog("cpa-errors-dialog");
+    return loadCPAErrors(cpaErrorView);
+  });
+  return button;
+}
+
+function resetCPAErrors() {
+  if (!cpaErrorView) return;
+  cpaErrorView.controller.abort();
+  cpaErrorView = null;
+  const dialog = byId("cpa-errors-dialog");
+  if (dialog.open) dialog.close();
+  byId("cpa-errors-account").textContent = "";
+  byId("cpa-errors-status").textContent = "";
+  byId("cpa-errors-current").replaceChildren();
+  byId("cpa-errors-list").replaceChildren();
+  byId("cpa-errors-download").disabled = true;
+}
+
+function cpaErrorDetail(view, entry, latest = false) {
+  const title = latest ? "当前报错" : [formatDataTime(entry.time), entry.model, entry.status ? `HTTP ${entry.status}` : ""].filter(Boolean).join(" · ");
+  const text = [`账号 ${view.accountID}`, latest ? title : entry.time, entry.model, entry.status ? `HTTP ${entry.status}` : "", entry.reason].filter(Boolean).join("\n");
+  const copy = element("button", {type: "button", className: "text-button", text: "复制详情"});
+  copy.addEventListener("click", async () => {
+    if (cpaErrorView !== view) return;
+    try {
+      await copyText(text);
+      if (cpaErrorView === view) byId("cpa-errors-status").textContent = "已复制报错详情。";
+    } catch (error) {
+      if (cpaErrorView === view) byId("cpa-errors-status").textContent = friendlyError(error);
+    }
+  });
+  const download = element("button", {type: "button", className: "text-button", text: "下载详情"});
+  download.addEventListener("click", () => {
+    if (cpaErrorView !== view) return;
+    const stamp = latest ? "current" : entry.time.replace(/[^0-9TZ-]/g, "-");
+    downloadTextFile(`cpa-error-${view.accountID}-${stamp}.txt`, text, "text/plain;charset=utf-8");
+  });
+  return element(latest ? "section" : "li", {className: "cpa-error-detail"},
+    element("strong", {text: title}), element("p", {text: entry.reason}), element("div", {className: "actions"}, copy, download));
+}
+
+async function loadCPAErrors(view, download = false) {
+  const current = () => view && cpaErrorView === view && byId("cpa-errors-dialog").open &&
+    !loggingOut && view.section === location.hash.slice(1);
+  if (!current()) return;
+  const status = byId("cpa-errors-status");
+  const downloadButton = byId("cpa-errors-download");
+  downloadButton.disabled = true;
+  status.textContent = "正在读取 CPA 日志…";
+  try {
+    const base = view.member ? "/admin/me/providers" : "/admin/upstream-accounts";
+    const result = await api(`${base}/${encodeURIComponent(view.accountID)}/cpa-errors`, {signal: view.controller.signal}, current);
+    if (!current()) return;
+    if (result?.account_id !== view.accountID || !Array.isArray(result.entries) || result.entries.length > 100) {
+      throw new Error("报错记录响应异常，请关闭后重试。");
+    }
+    const entries = result.entries.map(({time, model, status, reason}) => ({time, model, status, reason}));
+    byId("cpa-errors-current").replaceChildren(...(result.current_error ? [cpaErrorDetail(view, {reason: result.current_error}, true)] : []));
+    byId("cpa-errors-list").replaceChildren(...entries.map((entry) => cpaErrorDetail(view, entry)));
+    status.textContent = entries.length ? `最近 ${formatInteger(entries.length)} 条报错，由新到旧。` : "现存 CPA 日志中没有可归属到此账号的报错。";
+    downloadButton.disabled = !entries.length;
+    if (download && entries.length) {
+      downloadTextFile(`cpa-errors-${view.accountID}.json`, JSON.stringify({account_id: view.accountID, entries}, null, 2), "application/json;charset=utf-8");
+    }
+  } catch (error) {
+    if (!current()) return;
+    byId("cpa-errors-current").replaceChildren();
+    byId("cpa-errors-list").replaceChildren();
+    status.textContent = friendlyError(error);
+  }
 }
 
 function resetMyProviders() {
@@ -11732,7 +11822,7 @@ function providerAccountCard(account) {
     refresh.addEventListener("click", () => runButton(refresh, () => providerAccountWrite(account, "refresh", {}, "凭据已刷新。", "POST"), "刷新中…"));
     const quota = element("button", {type: "button", className: "secondary", text: "查看额度"});
     quota.addEventListener("click", () => runButton(quota, () => providerAccountQuota(account, card), "查询中…"));
-    actions.append(refresh, quota);
+    actions.append(refresh, quota, cpaErrorsButton(account, true));
   }
   const remove = element("button", {type: "button", className: "secondary danger", text: "删除"});
   remove.addEventListener("click", () => {
@@ -12078,7 +12168,7 @@ function renderTenantProviders() {
       element("td", {}, element("span", {className: "status-badge", dataset: {status: account.admin_suspended ? "unavailable" : account.status === "available" ? "available" : "degraded"},
         text: account.admin_suspended ? "已停用（管理员）" : upstreamFinalStatusLabels[account.status] || "状态未知"})),
       element("td", {text: account.egress_server_name || "全局出口"}),
-      element("td", {}, element("div", {className: "actions"}, suspend, transfer)));
+      element("td", {}, element("div", {className: "actions"}, cpaErrorsButton(account), suspend, transfer)));
   }));
   if (!result.accounts.length) body.append(element("tr", {}, element("td", {attributes: {colspan: "6"}, className: "empty", text: "成员还没有添加账号。"})));
   const nodes = byId("tenant-egress-body");
@@ -12557,6 +12647,7 @@ function upstreamAccountCard(account) {
     element("div", {className: "upstream-account-full-status"}, ...(guarded ? [upstreamQuotaGuardBadge(account)] : []), ...(supplier ? [badges[1]] : badges.slice(0, 3))),
     ...(account.display_name ? [element("p", {className: "upstream-account-name", text: `账号名称：${account.display_name}`})] : []),
     element("p", {className: "muted", text: supplier ? `API Key 供应商${account.supplier_models?.length ? ` · ${account.supplier_models.join("、")}` : ""}` : `${String(account.plan || "套餐未知")} · 最后同步 ${formatDateTime(account.last_synced_at, "从未同步")}`}),
+    cpaErrorsButton(account),
     upstreamAliasBlock(account),
     element("div", {className: "upstream-concurrency", attributes: {"aria-live": "polite"}},
       element("span", {text: upstreamAccountLanguage("活跃 root 对话数", "活跃对话名额")}),
@@ -13683,6 +13774,7 @@ function routeFromHash(focusContent = true) {
   const known = Object.prototype.hasOwnProperty.call(sectionTitles, requested);
   const owner = state.user.role === "owner";
   const section = known && sectionAllowed(requested) ? requested : "overview";
+  if (cpaErrorView && cpaErrorView.section !== section) resetCPAErrors();
   if (fragment !== section) history.replaceState(null, "", `#${section}`);
   all(".view").forEach((view) => view.classList.toggle("hidden", view.dataset.section !== section));
   all("#sidebar [data-view]").forEach((link) => {
@@ -14449,6 +14541,10 @@ function bindUI() {
   bindAsync("provider-supplier-form", "submit", submitProviderSupplier, "验证中…", providersIdentityCurrent);
   byId("provider-import-dialog").addEventListener("close", () => { byId("provider-import-form").elements.credentials.value = ""; });
   byId("provider-supplier-dialog").addEventListener("close", () => { byId("provider-supplier-form").elements.api_key.value = ""; });
+  byId("cpa-errors-dialog").addEventListener("close", () => {
+    if (!byId("cpa-errors-dialog").open) resetCPAErrors();
+  });
+  byId("cpa-errors-download").addEventListener("click", () => loadCPAErrors(cpaErrorView, true));
   bindAsync("tenant-providers-refresh", "click", () => loadTenantProviders(), "刷新中…", tenantProvidersIdentityCurrent);
   bindMarketplaceUI();
   for (const radio of byId("owner-transfer-form").elements.target) radio.addEventListener("change", syncOwnerTransferTarget);

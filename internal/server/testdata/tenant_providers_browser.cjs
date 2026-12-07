@@ -63,6 +63,7 @@ async function dashboard(browser, viewport, user, hash, handler) {
 }
 
 function memberAPI(writes) {
+  let logReads = 0;
   return (request, url) => {
     if (request.method() !== "GET") writes.push({path: url.pathname, method: request.method(), body: request.postData() ? request.postDataJSON() : null});
     if (url.pathname === "/admin/me/egress-servers") return {servers: [node], version: 3, runtime: {ready: true, applied_version: 3, node_revisions: {[node.id]: 3}}};
@@ -70,6 +71,10 @@ function memberAPI(writes) {
       until: "2026-11-24T10:00:00Z", all: false, accounts};
     if (url.pathname === "/admin/me/providers/codex/oauth") return {id: "flow", url: "https://auth.openai.com/oauth/authorize?client_id=app&state=synthetic-state-0123", expires_in: 300};
     if (url.pathname === "/admin/me/providers/oauth/flow/status") return {status: "wait"};
+    if (url.pathname === `/admin/me/providers/${accounts[0].id}/cpa-errors`) {
+      const reason = ++logReads === 1 ? "upstream timeout <b>503</b>" : "temporarily unavailable";
+      return {account_id: accounts[0].id, entries: [{time: "2026-11-24T08:00:01Z", status: 503, model: "gpt-5.4", reason}]};
+    }
     return undefined;
   };
 }
@@ -85,6 +90,28 @@ function memberAPI(writes) {
       await page.locator(".provider-card", {hasText: "主力 Plus"}).waitFor();
       assert.equal(await page.locator(".provider-card").count(), 3);
       await page.locator(".provider-card", {hasText: "管理员已停用"}).waitFor();
+      assert.equal(await page.locator(".provider-card", {hasText: "备用 API"}).getByRole("button", {name: "CPA 报错"}).count(), 0);
+      await page.locator(".provider-card", {hasText: "主力 Plus"}).getByRole("button", {name: "CPA 报错"}).click();
+      const entry = page.locator("#cpa-errors-list li").first();
+      await entry.getByText("upstream timeout <b>503</b>", {exact: true}).waitFor();
+      assert.equal(await entry.locator("b").count(), 0);
+      if (name === "desktop") {
+        await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {origin});
+        await entry.getByRole("button", {name: "复制详情"}).click();
+        await page.getByText("已复制报错详情。", {exact: true}).waitFor();
+        const copied = await page.evaluate(() => navigator.clipboard.readText());
+        const [single] = await Promise.all([page.waitForEvent("download"), entry.getByRole("button", {name: "下载详情"}).click()]);
+        assert.match(single.suggestedFilename(), /\.txt$/);
+        assert.equal(fs.readFileSync(await single.path(), "utf8"), copied);
+        assert.ok(copied.includes("upstream timeout <b>503</b>") && copied.includes(accounts[0].id));
+        const [bulk] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", {name: "下载最近 100 条"}).click()]);
+        assert.match(bulk.suggestedFilename(), /\.json$/);
+        const exported = JSON.parse(fs.readFileSync(await bulk.path(), "utf8"));
+        assert.equal(exported.account_id, accounts[0].id);
+        assert.deepEqual(exported.entries.map((row) => row.reason), ["temporarily unavailable"]);
+      }
+      await page.getByRole("dialog", {name: "CPA 报错"}).getByRole("button", {name: "关闭"}).click();
+      await page.waitForFunction(() => !document.querySelector("#cpa-errors-list").childElementCount);
       await page.getByRole("button", {name: "授权登录", exact: true}).click();
       await page.locator("#provider-oauth").waitFor({state: "visible"});
       assert.deepEqual(writes[0], {path: "/admin/me/providers/codex/oauth", method: "POST", body: {}});
@@ -117,12 +144,19 @@ function memberAPI(writes) {
           {...node, id: "55555555-5555-4555-8555-555555555555", name: "公司出口", server: "203.0.113.31", bound_accounts: 0,
             owner_user_id: "carol-id", owner_username: "carol", owner_status: "disabled", created_at: "2026-11-24T09:00:00Z"}]};
         if (url.pathname === "/admin/tenant-providers/egress-servers/55555555-5555-4555-8555-555555555555") return {deleted: true};
+        if (url.pathname === `/admin/upstream-accounts/${tenantAccounts[0].id}/cpa-errors`) {
+          return {account_id: tenantAccounts[0].id, entries: []};
+        }
         if (url.pathname === "/admin/billing/users") return {users: [{id: "alice-id", username: "alice", display_name: "Alice", role: "member", status: "active"},
           {id: "bob-id", username: "bob", display_name: "Bob", role: "member", status: "active"}, {id: "owner-id", username: "owner", display_name: "管理员", role: "owner", status: "active"}]};
         return undefined;
       });
       await page.locator("#tenant-providers-body tr", {hasText: "Alice"}).waitFor();
       assert.equal(await page.locator("#tenant-providers-body tr").count(), 2);
+      await page.locator("#tenant-providers-body tr", {hasText: "Alice"}).getByRole("button", {name: "CPA 报错"}).click();
+      await page.getByText("现存 CPA 日志中没有可归属到此账号的报错。", {exact: true}).waitFor();
+      assert.ok(await page.getByRole("button", {name: "下载最近 100 条"}).isDisabled());
+      await page.keyboard.press("Escape");
       // The Owner shares the egress view for platform nodes; it is not a seller page.
       assert.ok(await page.locator('[data-section="egress-servers"] .page-slogan').evaluate((node) => node.classList.contains("hidden")));
       await page.screenshot({path: path.join(output, `tenant-providers-owner-${name}.png`), fullPage: true});

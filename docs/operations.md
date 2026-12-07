@@ -1173,6 +1173,49 @@ Cookie、正文、邀请令牌或 OAuth token。CLIProxyAPI 以 `debug: false`�
 20% 可用空间、OAuth 重新认证、上游 429、sidecar 不健康和配额 80%/100%
 都应告警；不要通过含请求内容的外部 webhook 发送。
 
+### 在网页查看 CPA 账号报错
+
+网页按需查询 Docker 为当前 `codex-compat` 容器保留的日志。下载先按账号筛选，
+再取最近 100 条，不足 100 条时导出实际条数。默认每个容器日志文件上限 10 MB，
+最多保留 5 个。Docker 轮转会清理旧文件，Compose 重建服务时会删除旧容器及其
+日志。因此首次升级替换 CPA 后，页面只能从新容器的记录中查询。
+
+日志须能匹配当前凭据文件，并在可核实的凭据有效时间和账号所属期间内。
+账号转移后，成员只能看到本次持有期间的记录。可重复使用的凭据文件名按最近
+修改时间匹配，因此刷新或替换凭据也可能缩短查询范围。页面、剪贴板和下载文件
+共用经过筛选的错误码、诊断用语和重试时间。上游文本可能含有用户输入或凭据，
+遇到无法安全提取原因的记录，页面会保留时间、模型及可用的 HTTP 状态码。
+
+在使用 systemd 的 Docker 宿主机上，从本次发布的仓库根目录安装以下文件。
+读取服务使用系统的 Python 3、Docker CLI 以及能够读取本机 Docker socket 的
+`docker` 组。网关容器通过专用 Unix socket 读取结果，其容器用户为 UID 10001。
+
+```sh
+sudo install -D -o root -g root -m 0644 deploy/cpa-log-reader/reader.py /usr/local/libexec/codex-gateway-cpa-logs.py
+sudo install -o root -g root -m 0644 deploy/cpa-log-reader/codex-gateway-cpa-logs.socket \
+    deploy/cpa-log-reader/codex-gateway-cpa-logs@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now codex-gateway-cpa-logs.socket
+sudo systemctl status codex-gateway-cpa-logs.socket
+```
+
+本次升级需要同一提交的 `gateway` 和 `codex-compat` 镜像。CPA 的本地标签沿用
+锁定版本，安装时也要更新其中的 Gateway 插件。按[CI 镜像部署](ci-image-deployment.md)
+导入本次提交的镜像清单，或在本地从同一提交执行
+`./scripts/compose.sh build gateway codex-compat`。按第 10 节安排维护窗口，
+排空请求后替换两个容器并检查状态。
+
+```sh
+./scripts/compose.sh up -d --no-deps --no-build --pull never --force-recreate gateway codex-compat
+./scripts/compose.sh ps gateway codex-compat
+```
+
+读取服务只接受本机连接，按部署脚本固定的项目名 `codex-gateway` 和服务名
+`codex-compat` 定位唯一容器。宿主目录 `/run/codex-gateway-cpa-logs` 只读挂载到
+网关的 `/run/cpa-logs`。出现日志源不可用时，检查上述 socket 单元、Docker
+服务和 `./scripts/compose.sh ps -a codex-compat`。未安装读取服务的部署仍可正常
+处理模型请求。迁机后需在新宿主机重新安装此 socket。
+
 出现 `upstream_reauthentication_required` 时停止调用并重新执行设备码登录。
 不要启用 Platform API 自动回退；这会改变计费边界。
 

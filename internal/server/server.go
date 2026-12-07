@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/wsw/codex-gateway/internal/config"
+	"github.com/wsw/codex-gateway/internal/cpalogs"
 	"github.com/wsw/codex-gateway/internal/httpx"
 	"github.com/wsw/codex-gateway/internal/identity"
 	gatewayproxy "github.com/wsw/codex-gateway/internal/proxy"
@@ -32,6 +33,7 @@ type Server struct {
 	// probeAccountLimit reads a probe's pinned account limit; tests replace it.
 	probeAccountLimit     func(context.Context, *http.Request, string) (int64, error)
 	cpaAdmin              *cpaAdminState
+	readCPAErrorLogs      func(context.Context, string, string, string, time.Time) ([]cpalogs.Entry, error)
 	egressOnce            sync.Once
 	egressRuntime         *accountEgressRuntime
 	logger                *slog.Logger
@@ -115,8 +117,9 @@ func New(cfg config.Config, repository *store.Store, logger *slog.Logger) (*Serv
 	}
 	s := &Server{
 		config: cfg, store: repository, identity: identityService,
-		upstream: gatewayproxy.New(cfg.SidecarURL, cfg.SidecarToken),
-		logger:   logger, mux: http.NewServeMux(), attempts: newAttemptLimiter(), quotas: newUpstreamQuotaLimiter(),
+		readCPAErrorLogs: cpalogs.Read,
+		upstream:         gatewayproxy.New(cfg.SidecarURL, cfg.SidecarToken),
+		logger:           logger, mux: http.NewServeMux(), attempts: newAttemptLimiter(), quotas: newUpstreamQuotaLimiter(),
 		monitoringRepo:          repository,
 		quotaGuardRepo:          repository,
 		modelAccessRepo:         repository,
