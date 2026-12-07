@@ -24,6 +24,14 @@
 行为与安全影响：只改前端展示与读取时机，不新增接口、不改变权限、计费或选号。
 刷新按钮复用既有只读接口，受原有会话与 Owner 校验约束。
 
+## 额度与订阅的账务流水
+
+勾选“折叠具体请求”时，数据库按当前用户的结算时间和流水 ID 排序，每笔非请求操作保留一行，连续请求的金额先汇总再分页。取消勾选后从第一页逐笔查看。
+
+PostgreSQL 回归测试 `TestBillingLedgerFoldsBeforePagination` 核对连续 60 笔请求的汇总、同一时刻的流水顺序、首尾请求和相邻操作，也检查群组支付、自用请求、用户隔离及金额的小数精度。
+
+[桌面截图](screenshots/quota-visualization/billing-ledger-folded-desktop.png) · [手机截图](screenshots/quota-visualization/billing-ledger-folded-mobile.png)
+
 ## 使用统计：最近 24 小时各模型用量
 
 “使用统计 · 个人明细”默认不再列出每条请求，而是显示最近 24 小时各模型用了多少额度：

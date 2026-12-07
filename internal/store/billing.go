@@ -166,7 +166,7 @@ type BillingState struct {
 	BalanceUSD              string                     `json:"balance_usd"`
 	SourceDisabled          BillingSourceDisabled      `json:"source_disabled"`
 	Subscriptions           []BillingSubscriptionState `json:"subscriptions"`
-	Ledger                  []BillingLedgerEntry       `json:"ledger"`
+	Ledger                  []BillingLedgerRow         `json:"ledger"`
 	LedgerTotal             int64                      `json:"ledger_total"`
 }
 
@@ -879,7 +879,7 @@ const billingLedgerColumns = `id, user_id, operation_id, entry_type,
 	cache_write_5m_tokens, cache_write_1h_tokens, cache_write_ttl_present,
 	applied_cache_write_5m_usd_per_million::text, applied_cache_write_1h_usd_per_million::text`
 
-func scanBillingLedgerEntry(row rowScanner) (BillingLedgerEntry, error) {
+func scanBillingLedgerEntry(row rowScanner, extra ...any) (BillingLedgerEntry, error) {
 	var value BillingLedgerEntry
 	var transactionSnapshot []byte
 	var userID, operationID, balance, cny, rate, tier, periodID sql.NullString
@@ -890,7 +890,7 @@ func scanBillingLedgerEntry(row rowScanner) (BillingLedgerEntry, error) {
 	var appliedCacheWrite, appliedOutput, fallbackReason, groupID, groupPeriodID sql.NullString
 	var groupCharged, personalCharged sql.NullString
 	var input, cached, cacheWrite, output sql.NullInt64
-	err := row.Scan(&value.ID, &userID, &operationID, &value.EntryType,
+	columns := []any{&value.ID, &userID, &operationID, &value.EntryType,
 		&value.AmountUSD, &value.CashDeltaUSD, &balance, &cny, &rate, &tier,
 		&periodID, &requestID, &upstreamAccountID, &model, &input, &cached, &output, &cost,
 		&charged, &uncovered, &value.Reason, &actorID, &value.CreatedAt,
@@ -900,7 +900,8 @@ func scanBillingLedgerEntry(row rowScanner) (BillingLedgerEntry, error) {
 		&appliedCacheWrite, &appliedOutput, &fallbackReason, &groupID, &groupPeriodID, &value.PricingMultiplier, &transactionSnapshot,
 		&groupCharged, &personalCharged,
 		&value.CacheWrite5mTokens, &value.CacheWrite1hTokens, &value.CacheWriteTTLPresent,
-		&value.AppliedCacheWrite5mUSDPerMillion, &value.AppliedCacheWrite1hUSDPerMillion)
+		&value.AppliedCacheWrite5mUSDPerMillion, &value.AppliedCacheWrite1hUSDPerMillion}
+	err := row.Scan(append(columns, extra...)...)
 	value.TransactionSnapshot = json.RawMessage(transactionSnapshot)
 	value.GroupID, value.GroupPeriodID = nullableString(groupID), nullableString(groupPeriodID)
 	value.UserID, value.OperationID = nullableString(userID), nullableString(operationID)
@@ -1823,6 +1824,10 @@ func userBillingGroupsTx(ctx context.Context, tx *sql.Tx, userID string, at time
 }
 
 func (s *Store) GetBillingState(ctx context.Context, userID string, limit, offset int) (BillingState, error) {
+	return s.GetBillingStateWithLedger(ctx, userID, limit, offset, false)
+}
+
+func (s *Store) GetBillingStateWithLedger(ctx context.Context, userID string, limit, offset int, foldRequests bool) (BillingState, error) {
 	var state BillingState
 	if userID == "" || offset < 0 {
 		return state, fmt.Errorf("%w: invalid billing state query", ErrInvalid)
@@ -1877,6 +1882,10 @@ func (s *Store) GetBillingState(ctx context.Context, userID string, limit, offse
 		if err := rows.Err(); err != nil {
 			return fmt.Errorf("iterate billing subscriptions: %w", err)
 		}
+		if foldRequests {
+			state.Ledger, state.LedgerTotal, err = foldedBillingLedgerTx(ctx, tx, userID, limit, offset)
+			return err
+		}
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM billing_ledger_entries
 			WHERE user_id = $1`, userID).Scan(&state.LedgerTotal); err != nil {
 			return mapDBError("count billing ledger", err)
@@ -1887,14 +1896,14 @@ func (s *Store) GetBillingState(ctx context.Context, userID string, limit, offse
 		if err != nil {
 			return mapDBError("list billing ledger", err)
 		}
-		state.Ledger = make([]BillingLedgerEntry, 0)
+		state.Ledger = make([]BillingLedgerRow, 0)
 		for ledgerRows.Next() {
 			entry, err := scanBillingLedgerEntry(ledgerRows)
 			if err != nil {
 				_ = ledgerRows.Close()
 				return fmt.Errorf("scan billing ledger: %w", err)
 			}
-			state.Ledger = append(state.Ledger, entry)
+			state.Ledger = append(state.Ledger, BillingLedgerRow{BillingLedgerEntry: &entry})
 		}
 		if err := ledgerRows.Close(); err != nil {
 			return fmt.Errorf("close billing ledger: %w", err)

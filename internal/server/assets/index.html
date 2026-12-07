@@ -887,7 +887,13 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
             </div>
 
             <article class="panel billing-ledger-panel">
-              <div class="panel-heading"><div><h3>账务流水</h3></div><span id="billing-ledger-page" class="badge">—</span></div>
+              <div class="panel-heading">
+                <h3>账务流水</h3>
+                <div class="button-group">
+                  <label class="check-label"><input id="billing-ledger-fold" type="checkbox" aria-controls="billing-ledger-rows" checked>折叠具体请求</label>
+                  <span id="billing-ledger-page" class="badge">—</span>
+                </div>
+              </div>
               <div class="table-wrap">
                 <table class="responsive-record-table">
                   <caption>仅包含金额、模型、请求倍率、Token、请求 ID 与操作原因等账务元数据，不包含请求或响应内容。</caption>

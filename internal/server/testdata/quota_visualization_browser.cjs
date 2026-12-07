@@ -41,6 +41,12 @@ const subscriptions = [
 const billing = (user) => ({user, cash_balance_usd: "9.876543", cash_preferences: {priority: 100, charge_enabled: true}, subscriptions, ledger_entries: [],
   pagination: {offset: 0, limit: 50, total: 0, has_more: false},
   groups: [{...group, priority: 10, member_used_usd: "24.100000000000", member_remaining_usd: "15.900000000000"}]});
+const recharge = {entry_type: "recharge", created_at: at(-hour), amount_usd: "10", reason: "余额充值"};
+const adjustment = {entry_type: "adjustment", created_at: at(0), amount_usd: "1", reason: "余额调整"};
+const requestCharges = [1, 2].map((i) => ({entry_type: "usage_charge", created_at: at(-i * 60000),
+  request_id: `example-request-${i}`, amount_usd: "2.75", charged_usd: "2.50", uncovered_usd: "0.25", model: "gpt-5.6"}));
+const chargeSummary = {summary: {last_at: requestCharges[0].created_at, first_at: requestCharges[1].created_at, requests: 2,
+  charged_usd: "5.00", subscription_usd: "1.50", cash_usd: "2.50", group_usd: "1.00", uncovered_usd: "0.50"}};
 const accountBase = {plan: "Plus", status: "available", cliproxy_status: "active", gateway_manual_status: "enabled", gateway_quota_status: "available",
   can_manage: true, allocation_weight: 1, concurrent_limit: 2, rolling_cost_usd: "8.20", rolling_cost_share: "0.3", target_share: "0.5",
   request_count: 96, input_tokens: 210000, output_tokens: 12000, error_count: 0, equivalent_cost_usd: "40.1", last_synced_at: at(-hour)};
@@ -125,7 +131,12 @@ async function main() {
       if (url.pathname === "/favicon.ico") return route.fulfill({status: 204});
       reads.push(url.pathname);
       if (url.pathname === "/admin/egress-servers") return send({servers: [], version: 1, runtime: {ready: true, applied_version: 1}});
-      if (url.pathname === "/admin/billing/me") return send(billing(identity));
+      if (url.pathname === "/admin/billing/me") {
+        const entries = url.searchParams.get("fold_requests") === "true" ? [adjustment, chargeSummary, recharge] : [adjustment, ...requestCharges, recharge];
+        const limit = Number(url.searchParams.get("limit") || 50), offset = Number(url.searchParams.get("offset") || 0);
+        return send({...billing(identity), ledger_entries: entries.slice(offset, offset + limit),
+          pagination: {offset, limit, total: entries.length, has_more: offset + limit < entries.length}});
+      }
       if (url.pathname === "/admin/billing/me/account-usage") return send({groups: []});
       if (url.pathname === "/admin/billing/plans") return send({plans: []});
       if (url.pathname === "/admin/billing/users") return send({users: [owner, member]});
@@ -204,10 +215,26 @@ async function main() {
     assert.match(await page.locator("#billing-group .quota-freshness-time").textContent(), dataTime);
     await page.locator("#billing-subscriptions-time + .quota-refresh").click();
     await page.waitForFunction(() => !billingDetailLoading && /^数据时间/.test(document.getElementById("billing-subscriptions-time").textContent));
+    const fold = page.getByRole("checkbox", {name: "折叠具体请求"});
+    const ledgerRows = page.locator("#billing-ledger-rows tr");
+    assert.ok(await fold.isChecked());
+    assert.equal(await ledgerRows.count(), 3);
+    assert.match(await ledgerRows.nth(0).textContent(), /余额调整/);
+    assert.match(await ledgerRows.nth(2).textContent(), /充值/);
+    for (const amount of ["总扣费 US$5.00", "订阅扣费 US$1.50", "余额扣费 US$2.50", "群组支付 US$1.00", "未覆盖 US$0.50"]) {
+      assert.ok((await ledgerRows.nth(1).textContent()).includes(amount), amount);
+    }
+    await capture(".billing-ledger-panel", "billing-ledger-folded-desktop.png");
+    await fold.uncheck();
+    await ledgerRows.filter({hasText: "example-request-2"}).waitFor();
+    assert.equal(await ledgerRows.count(), 4);
+    await fold.check();
+    await page.locator(".billing-ledger-summary").waitFor();
     await noOverflow("billing desktop");
     await capture('[data-section="billing"]', "billing-quota-freshness-desktop.png");
     await page.setViewportSize({width: 390, height: 844});
     await noOverflow("billing mobile");
+    await capture(".billing-ledger-panel", "billing-ledger-folded-mobile.png");
     await capture(".billing-period-panel", "billing-quota-freshness-mobile.png");
     await page.setViewportSize({width: 1440, height: 1000});
 
