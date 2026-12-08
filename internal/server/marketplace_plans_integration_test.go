@@ -26,7 +26,7 @@ func TestMarketplacePlansHTTPPostgresIntegration(t *testing.T) {
 	planBody := func(price string, active bool) map[string]any {
 		return map[string]any{"operation_id": uuid.NewString(), "name": "Alice Pro", "description": "官方账号，每天 10 美元额度",
 			"price_usd": price, "tier": "day", "period_days": 1, "allowance_usd": "10", "model_ids": []string{"gpt-test"},
-			"min_period_count": 1, "active": active}
+			"min_period_count": 1, "active": active, "use_own_quota": false}
 	}
 
 	// Marketplace off: none of the routes exist.

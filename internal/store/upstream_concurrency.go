@@ -88,7 +88,7 @@ func (s *Store) EligibleUpstreamAccountLimits(ctx context.Context, userID string
 	if !s.validUpstreamProvider() {
 		return nil, fmt.Errorf("%w: invalid upstream provider", ErrInvalid)
 	}
-	args, values, err := upstreamCandidateArguments(userID, ids)
+	args, values, err := upstreamCandidateArguments(userID, ids, MaxUpstreamAllocationCandidates)
 	if err != nil {
 		return nil, err
 	}

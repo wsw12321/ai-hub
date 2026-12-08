@@ -169,6 +169,7 @@ func updateSellerPlanTx(ctx context.Context, tx *sql.Tx, params BillingWritePara
 // SellerPlan is a seller plan with its review state, as the seller and the
 // Owner's review queue see it.
 type SellerPlan struct {
+	UseOwnQuota bool `json:"use_own_quota"`
 	BillingPlan
 	SellerUserID   string     `json:"seller_user_id"`
 	SellerName     string     `json:"seller_name,omitempty"`
@@ -212,7 +213,7 @@ type MarketPlan struct {
 
 const sellerPlanSelect = `SELECT p.id,p.name,p.price_usd::text,p.tier,p.allowance_usd::text,p.min_period_count,p.active,p.version,
 	p.created_at,p.updated_at,p.period_days,p.model_ids,p.deleted_at,
-	p.seller_user_id,COALESCE(NULLIF(u.display_name,''),u.username),p.description,p.review_status,p.review_note,
+	COALESCE((to_jsonb(p)->>'use_own_quota')::boolean,false),p.seller_user_id,COALESCE(NULLIF(u.display_name,''),u.username),p.description,p.review_status,p.review_note,
 	p.submitted_at,p.reviewed_at,p.admin_suspended,` + planOnSaleSQL + `,
 	(SELECT count(*) FROM billing_subscriptions s WHERE s.source_plan_id=p.id AND s.enabled
 		AND (s.expires_at IS NULL OR s.expires_at > now()))
@@ -231,7 +232,7 @@ func scanSellerPlan(row rowScanner) (SellerPlan, error) {
 	var models []byte
 	err := row.Scan(&plan.ID, &plan.Name, &plan.PriceUSD, &plan.Tier, &plan.AllowanceUSD, &plan.MinPeriodCount, &plan.Active,
 		&plan.Version, &plan.CreatedAt, &plan.UpdatedAt, &plan.PeriodDays, &models, &plan.DeletedAt,
-		&plan.SellerUserID, &plan.SellerName, &plan.Description, &plan.ReviewStatus, &plan.ReviewNote,
+		&plan.UseOwnQuota, &plan.SellerUserID, &plan.SellerName, &plan.Description, &plan.ReviewStatus, &plan.ReviewNote,
 		&plan.SubmittedAt, &plan.ReviewedAt, &plan.AdminSuspended, &plan.OnSale, &plan.Subscribers)
 	if err == nil {
 		err = json.Unmarshal(models, &plan.ModelIDs)
@@ -319,7 +320,7 @@ func (s *Store) planProviderSummaries(ctx context.Context, planIDs []string) (ma
 		return result, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT p.id::text, a.provider,
-			count(*) FILTER (WHERE a.credential_kind <> 'supplier'), count(*) FILTER (WHERE a.credential_kind = 'supplier')
+			count(*) FILTER (WHERE a.credential_kind = 'oauth'), count(*) FILTER (WHERE a.credential_kind <> 'oauth')
 		FROM billing_plans p
 		LEFT JOIN billing_channels c ON c.id = p.channel_id
 		LEFT JOIN billing_plan_provider_scopes sc ON sc.plan_id = p.id
@@ -329,8 +330,7 @@ func (s *Store) planProviderSummaries(ctx context.Context, planIDs []string) (ma
 		  AND (p.channel_id IS NULL OR CASE a.provider
 			WHEN 'codex' THEN c.gpt_enabled WHEN 'antigravity' THEN c.gemini_enabled
 			WHEN 'anthropic' THEN c.claude_enabled ELSE false END)
-		  AND (COALESCE(sc.mode, 'all') = 'all' OR EXISTS (SELECT 1 FROM billing_plan_provider_accounts pa
-			WHERE pa.plan_id = p.id AND pa.account_id = a.id))
+		  AND `+planScopeAccountSQL+`
 		GROUP BY p.id, a.provider ORDER BY p.id, a.provider`, planIDs)
 	if err != nil {
 		return nil, mapDBError("summarize plan providers", err)
@@ -417,18 +417,18 @@ func (s *Store) MarketPlans(ctx context.Context, viewerUserID string) ([]MarketP
 // Inspect the seller's current scope in one snapshot for consent and sale fees.
 // Missing supplier metadata and an empty pool cannot qualify for a waiver.
 func planSupplierTypesTx(ctx context.Context, tx *sql.Tx, planID string, localBases []string) (thirdParty, localOnly bool, err error) {
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(bool_or(a.credential_kind = 'supplier' AND NOT a.admin_suspended), false),
-		COALESCE(bool_and(a.credential_kind = 'supplier' AND COALESCE(m.base_url = ANY($2::text[]), false)), false)
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(bool_or(a.credential_kind <> 'oauth' AND NOT a.admin_suspended), false),
+		COALESCE(bool_and(a.credential_kind='plan_quota' OR (a.credential_kind = 'supplier' AND COALESCE(m.base_url = ANY($2::text[]), false))), false)
 		FROM billing_plans p
 		LEFT JOIN billing_plan_provider_scopes sc ON sc.plan_id = p.id
 		JOIN upstream_accounts a ON a.owner_user_id = p.seller_user_id AND a.credential_removed_at IS NULL
 		LEFT JOIN model_suppliers m ON m.account_id = a.id
-		WHERE p.id = $1 AND (COALESCE(sc.mode, 'all') = 'all' OR EXISTS (SELECT 1 FROM billing_plan_provider_accounts pa
-			WHERE pa.plan_id = p.id AND pa.account_id = a.id))`, planID, localBases).Scan(&thirdParty, &localOnly)
+		WHERE p.id = $1 AND `+planScopeAccountSQL, planID, localBases).Scan(&thirdParty, &localOnly)
 	return thirdParty, localOnly, mapDBError("check plan supplier types", err)
 }
 
 type SellerPlanParams struct {
+	UseOwnQuota *bool
 	BillingWriteParams
 	PlanID         string
 	Version        int64
@@ -458,7 +458,7 @@ func (s *Store) CreateSellerPlan(ctx context.Context, params SellerPlanParams) (
 	}
 	params.PlanID, params.Version = "", 0
 	plan, err := s.writeBillingPlan(ctx, params.BillingWriteParams, params.plan(), params.PurchaseLimit, true,
-		&sellerPlanWrite{SellerUserID: params.ActorUserID, Description: params.Description})
+		&sellerPlanWrite{SellerUserID: params.ActorUserID, Description: params.Description, UseOwnQuota: params.UseOwnQuota})
 	if err != nil {
 		return SellerPlan{}, err
 	}
@@ -472,7 +472,7 @@ func (s *Store) UpdateSellerPlan(ctx context.Context, params SellerPlanParams) (
 		return SellerPlan{}, fmt.Errorf("%w: plan and version are required", ErrInvalid)
 	}
 	plan, err := s.writeBillingPlan(ctx, params.BillingWriteParams, params.plan(), params.PurchaseLimit, false,
-		&sellerPlanWrite{SellerUserID: params.ActorUserID, Description: params.Description})
+		&sellerPlanWrite{SellerUserID: params.ActorUserID, Description: params.Description, UseOwnQuota: params.UseOwnQuota})
 	if err != nil {
 		return SellerPlan{}, err
 	}

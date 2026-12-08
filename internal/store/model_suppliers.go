@@ -8,6 +8,7 @@ import (
 )
 
 type ModelSupplier struct {
+	OwnQuota   bool     `json:"-"`
 	ID         string   `json:"id"`
 	Provider   string   `json:"-"`
 	BaseURL    string   `json:"-"`

@@ -75,7 +75,7 @@ const informationUserBlockers = `array_remove(ARRAY[
 		OR EXISTS(SELECT 1 FROM billing_model_multipliers m WHERE m.updated_by_user_id=u.id)
 		OR EXISTS(SELECT 1 FROM billing_model_prices m WHERE m.updated_by_user_id=u.id)
 		OR EXISTS(SELECT 1 FROM billing_plans p WHERE p.updated_by_user_id=u.id AND p.seller_user_id IS DISTINCT FROM u.id) THEN 'management_history' END,
-	CASE WHEN EXISTS(SELECT 1 FROM upstream_accounts a WHERE a.owner_user_id=u.id AND a.credential_removed_at IS NULL) THEN 'providers' END,
+	CASE WHEN EXISTS(SELECT 1 FROM upstream_accounts a WHERE a.owner_user_id=u.id AND a.credential_removed_at IS NULL AND a.credential_kind<>'plan_quota') THEN 'providers' END,
 	CASE WHEN EXISTS(SELECT 1 FROM egress_servers n WHERE n.owner_user_id=u.id) THEN 'egress_servers' END,
 	CASE WHEN EXISTS(SELECT 1 FROM billing_plans p WHERE p.seller_user_id=u.id AND p.deleted_at IS NULL) THEN 'seller_plans' END,
 	CASE WHEN EXISTS(SELECT 1 FROM billing_plans p WHERE p.seller_user_id=u.id AND (
@@ -278,6 +278,11 @@ func (s *Store) DeleteInformationUsers(ctx context.Context, params DeleteInforma
 		}
 		// Released accounts keep their usage history but lose their owner; the
 		// trigger accepts this change only for released accounts.
+		if _, err := tx.ExecContext(ctx, `UPDATE upstream_accounts SET credential_removed_at=$2
+            WHERE owner_user_id IN (SELECT value::uuid FROM jsonb_array_elements_text($1::jsonb))
+            AND credential_kind='plan_quota' AND credential_removed_at IS NULL`, string(encoded), params.At); err != nil {
+			return mapDBError("retire seller quota routes", err)
+		}
 		var orphaned []string
 		if _, err := tx.ExecContext(ctx, `SELECT set_config('gateway.upstream_owner_change','owner_deleted',true)`); err != nil {
 			return mapDBError("mark released account owner deletion", err)

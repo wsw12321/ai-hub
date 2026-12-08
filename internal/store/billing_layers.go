@@ -154,7 +154,7 @@ func fundingLayersTx(ctx context.Context, tx *sql.Tx, params BillingReservationP
 	}
 	for _, subscription := range restricted {
 		consented := subscription.sellerUserID == "" || subscription.thirdParty
-		ids, err := resolvePlanPoolTx(ctx, tx, subscription.planID, provider, consented)
+		ids, err := resolvePlanPoolTx(ctx, tx, subscription.planID, provider, consented, !params.OmitSellerQuota)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -170,7 +170,7 @@ func fundingLayersTx(ctx context.Context, tx *sql.Tx, params BillingReservationP
 			// the buyer's choice, not a seller without accounts.
 			withSuppliers := ids
 			if !consented {
-				if withSuppliers, err = resolvePlanPoolTx(ctx, tx, subscription.planID, provider, true); err != nil {
+				if withSuppliers, err = resolvePlanPoolTx(ctx, tx, subscription.planID, provider, true, !params.OmitSellerQuota); err != nil {
 					return nil, nil, err
 				}
 			}
@@ -180,7 +180,18 @@ func fundingLayersTx(ctx context.Context, tx *sql.Tx, params BillingReservationP
 			}
 			continue
 		}
-		if len(ids) > MaxUpstreamAllocationCandidates {
+		limit := MaxUpstreamAllocationCandidates
+		if len(ids) > limit && subscription.sellerUserID != "" && consented && !params.OmitSellerQuota {
+			// resolvePlanPoolTx appends the one built-in route after real accounts.
+			var fallback bool
+			if err := tx.QueryRowContext(ctx, `SELECT credential_kind='plan_quota' FROM upstream_accounts WHERE id=$1`, ids[len(ids)-1]).Scan(&fallback); err != nil {
+				return nil, nil, err
+			}
+			if fallback {
+				limit++
+			}
+		}
+		if len(ids) > limit {
 			return nil, nil, fmt.Errorf("%w: plan account pool exceeds the forwarding limit", ErrInvalid)
 		}
 		layers = append(layers, fundingLayer{kind: FundingLayerSubscription, subscriptionID: subscription.source.SubscriptionID,
@@ -273,7 +284,7 @@ func marketplaceEnabledTx(ctx context.Context, tx *sql.Tx) (bool, error) {
 // by the Owner nor released.
 func selfUsePoolTx(ctx context.Context, tx *sql.Tx, userID, provider string) ([]string, error) {
 	return queryAccountIDsTx(ctx, tx, "read own account pool", `SELECT a.id FROM upstream_accounts a
-		WHERE a.owner_user_id=$1::uuid AND a.provider=$2 AND NOT a.admin_suspended AND a.credential_removed_at IS NULL
+		WHERE a.owner_user_id=$1::uuid AND a.provider=$2 AND a.credential_kind<>'plan_quota' AND NOT a.admin_suspended AND a.credential_removed_at IS NULL
 		  AND COALESCE((SELECT b.self_use_enabled FROM billing_accounts b WHERE b.user_id=$1::uuid), false)
 		ORDER BY a.id`, userID, provider)
 }
@@ -284,16 +295,15 @@ func selfUsePoolTx(ctx context.Context, tx *sql.Tx, userID, provider string) ([]
 // that is no longer active serves nothing. A seller's API key suppliers see
 // the requests they serve, so they are in the pool only with the buyer's
 // consent (thirdParty); a platform plan's suppliers are the platform's.
-func resolvePlanPoolTx(ctx context.Context, tx *sql.Tx, planID, provider string, thirdParty bool) ([]string, error) {
+func resolvePlanPoolTx(ctx context.Context, tx *sql.Tx, planID, provider string, thirdParty, includeQuota bool) ([]string, error) {
 	return queryAccountIDsTx(ctx, tx, "resolve plan account pool", `SELECT a.id FROM billing_plans p
 		LEFT JOIN billing_plan_provider_scopes sc ON sc.plan_id=p.id
 		JOIN upstream_accounts a ON a.provider=$2 AND a.owner_user_id IS NOT DISTINCT FROM p.seller_user_id
 		WHERE p.id=$1::uuid AND NOT a.admin_suspended AND a.credential_removed_at IS NULL
-		  AND (p.seller_user_id IS NULL OR a.credential_kind <> 'supplier' OR $3)
+		  AND (p.seller_user_id IS NULL OR a.credential_kind = 'oauth' OR $3)
 		  AND (p.seller_user_id IS NULL OR EXISTS(SELECT 1 FROM users u WHERE u.id=p.seller_user_id AND u.status='active'))
-		  AND (COALESCE(sc.mode,'all')='all' OR EXISTS(
-			SELECT 1 FROM billing_plan_provider_accounts pa WHERE pa.plan_id=p.id AND pa.account_id=a.id))
-		ORDER BY a.id`, planID, provider, thirdParty)
+		  AND ($4 OR a.credential_kind<>'plan_quota') AND `+planScopeAccountSQL+`
+        ORDER BY a.credential_kind='plan_quota', a.id`, planID, provider, thirdParty, includeQuota)
 }
 
 func queryAccountIDsTx(ctx context.Context, tx *sql.Tx, operation, query string, args ...any) ([]string, error) {

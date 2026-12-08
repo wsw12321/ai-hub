@@ -160,7 +160,11 @@ const marketplaceTenantSQL = `COALESCE((SELECT ms.enabled FROM marketplace_setti
 // must be active, and an API key supplier needs the buyer's consent
 // (thirdParty).
 func (s *Store) tenantLayerEligibility(ctx context.Context, userID, owner, planID string, thirdParty bool, ids []string) ([]UpstreamAccountEligibility, error) {
-	args, values, err := upstreamCandidateArguments(userID, ids)
+	limit := MaxUpstreamAllocationCandidates
+	if planID != "" && thirdParty {
+		limit++
+	}
+	args, values, err := upstreamCandidateArguments(userID, ids, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -179,12 +183,11 @@ func (s *Store) tenantLayerEligibility(ctx context.Context, userID, owner, planI
 		  AND EXISTS(SELECT 1 FROM users WHERE id=` + ownerArg + `::uuid AND status='active')
 		  AND ` + marketplaceTenantSQL + `
 		  AND CASE WHEN ` + planArg + `::uuid IS NULL
-			THEN COALESCE((SELECT b.self_use_enabled FROM billing_accounts b WHERE b.user_id=$1::uuid), false)
-			ELSE (a.credential_kind <> 'supplier' OR ` + thirdPartyArg + `::boolean)
+			THEN a.credential_kind<>'plan_quota' AND COALESCE((SELECT b.self_use_enabled FROM billing_accounts b WHERE b.user_id=$1::uuid), false)
+			ELSE (a.credential_kind = 'oauth' OR ` + thirdPartyArg + `::boolean)
 				AND EXISTS(SELECT 1 FROM billing_plans p LEFT JOIN billing_plan_provider_scopes sc ON sc.plan_id=p.id
 				WHERE p.id=` + planArg + `::uuid AND p.seller_user_id=` + ownerArg + `::uuid
-				  AND (COALESCE(sc.mode,'all')='all' OR EXISTS(SELECT 1 FROM billing_plan_provider_accounts pa
-					WHERE pa.plan_id=p.id AND pa.account_id=a.id)))
+				  AND ` + planScopeAccountSQL + `)
 		  END
 		  AND NOT ` + upstreamQuotaGuardHeld("c.id", "now()") + `
 		ORDER BY c.id`
@@ -380,7 +383,7 @@ func (s *Store) TenantReachableAccounts(ctx context.Context, userID string) ([]s
 		}
 		for _, entry := range plans {
 			plan, consent, _ := strings.Cut(entry, ":")
-			pool, err := resolvePlanPoolTx(ctx, tx, plan, s.upstreamProviderName(), consent == "true")
+			pool, err := resolvePlanPoolTx(ctx, tx, plan, s.upstreamProviderName(), consent == "true", true)
 			if err != nil {
 				return err
 			}
@@ -409,9 +412,9 @@ func (s *Store) RoutableModelSuppliers(ctx context.Context, memberIDs []string) 
 		member = "a.id IN (" + strings.Join(placeholders, ",") + ")"
 	}
 	// #nosec G202 -- the placeholder list is generated; every value is a bound parameter.
-	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.provider, m.base_url, m.key_ciphertext, m.models, a.status='available', m.revision
-		FROM model_suppliers m JOIN upstream_accounts a ON a.id=m.account_id
-		WHERE a.provider=$1 AND a.credential_removed_at IS NULL
+	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.provider, COALESCE(m.base_url,''), m.key_ciphertext, m.models, a.status='available', COALESCE(m.revision,0), a.credential_kind='plan_quota'
+		FROM upstream_accounts a LEFT JOIN model_suppliers m ON a.id=m.account_id
+		WHERE a.provider=$1 AND a.credential_removed_at IS NULL AND (m.account_id IS NOT NULL OR a.credential_kind='plan_quota')
 		  AND (a.owner_user_id IS NULL OR (`+member+`))
 		ORDER BY a.id`, args...)
 	if err != nil {
@@ -422,10 +425,10 @@ func (s *Store) RoutableModelSuppliers(ctx context.Context, memberIDs []string) 
 	for rows.Next() {
 		var value ModelSupplier
 		var models []byte
-		if err := rows.Scan(&value.ID, &value.Provider, &value.BaseURL, &value.Ciphertext, &models, &value.Enabled, &value.Revision); err != nil {
+		if err := rows.Scan(&value.ID, &value.Provider, &value.BaseURL, &value.Ciphertext, &models, &value.Enabled, &value.Revision, &value.OwnQuota); err != nil {
 			return nil, mapDBError("read routable model supplier", err)
 		}
-		if json.Unmarshal(models, &value.Models) != nil {
+		if !value.OwnQuota && json.Unmarshal(models, &value.Models) != nil {
 			return nil, fmt.Errorf("invalid stored supplier catalog")
 		}
 		values = append(values, value)
