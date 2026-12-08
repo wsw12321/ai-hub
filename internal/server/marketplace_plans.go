@@ -136,6 +136,7 @@ func (s *Server) mySellerPlans(w http.ResponseWriter, r *http.Request) {
 }
 
 type sellerPlanInput struct {
+	UseOwnQuota    *bool
 	OperationID    string
 	Name           string
 	Description    string
@@ -157,7 +158,7 @@ func (s *Server) decodeSellerPlan(w http.ResponseWriter, r *http.Request, updati
 		"price_usd": &input.PriceUSD, "tier": &input.Tier, "period_days": &input.PeriodDays,
 		"allowance_usd": &input.AllowanceUSD, "model_ids": &input.ModelIDs,
 		"min_period_count": &input.MinPeriodCount, "active": &input.Active,
-		"purchase_limit": &input.PurchaseLimit,
+		"purchase_limit": &input.PurchaseLimit, "use_own_quota": &input.UseOwnQuota,
 	}
 	if updating {
 		fields["version"] = &input.Version
@@ -176,7 +177,7 @@ func (s *Server) decodeSellerPlan(w http.ResponseWriter, r *http.Request, updati
 }
 
 func (input sellerPlanInput) params(write store.BillingWriteParams, planID string) store.SellerPlanParams {
-	params := store.SellerPlanParams{BillingWriteParams: write, PlanID: planID, Name: input.Name, Description: input.Description,
+	params := store.SellerPlanParams{BillingWriteParams: write, UseOwnQuota: input.UseOwnQuota, PlanID: planID, Name: input.Name, Description: input.Description,
 		PriceUSD: input.PriceUSD, Tier: input.Tier, PeriodDays: input.PeriodDays, AllowanceUSD: input.AllowanceUSD,
 		ModelIDs: input.ModelIDs, MinPeriodCount: *input.MinPeriodCount, Active: *input.Active, PurchaseLimit: input.PurchaseLimit}
 	if input.Version != nil {

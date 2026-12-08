@@ -136,4 +136,21 @@ func TestBillingRefundMigrationBackfillsHistoricalSalesPostgresIntegration(t *te
 	if balance := officialDiscountTestBalance(t, f, seller.ID); balance != "0.000000000000" {
 		t.Fatalf("seller original proceeds not fully recovered: %s", balance)
 	}
+	// The seller and purchased subscriptions above predate quota fallback.
+	// Upgrading must not opt their seller into funding future buyer requests.
+	t.Run("existing seller plan stays opted out", func(t *testing.T) {
+		for _, migration := range migrations {
+			if migration.Name == "0065_seller_quota_fallback.sql" {
+				if _, err := s.db.ExecContext(ctx, migration.SQL); err != nil {
+					t.Fatal(err)
+				}
+				restored, err := s.SellerPlan(ctx, seller.ID, sellerPlan.ID)
+				if err != nil || restored.UseOwnQuota || restored.Version != sellerPlan.Version {
+					t.Fatalf("historical plan after upgrade: %+v %v", restored, err)
+				}
+				return
+			}
+		}
+		t.Fatal("seller quota migration missing")
+	})
 }

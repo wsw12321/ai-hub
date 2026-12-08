@@ -102,7 +102,7 @@ func (s *Store) SelectUpstreamAccount(ctx context.Context, userID string, candid
 	if !s.validUpstreamProvider() {
 		return "", fmt.Errorf("%w: invalid upstream provider", ErrInvalid)
 	}
-	if _, _, err := upstreamCandidateArguments(userID, candidateIDs); err != nil {
+	if _, _, err := upstreamCandidateArguments(userID, candidateIDs, MaxUpstreamAllocationCandidates); err != nil {
 		return "", err
 	}
 	if len(candidateIDs) == 0 || len(candidateIDs) > MaxUpstreamAllocationCandidates {

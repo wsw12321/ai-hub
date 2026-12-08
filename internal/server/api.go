@@ -274,7 +274,8 @@ func (s *Server) executeAPIRequest(w http.ResponseWriter, r *http.Request, prepa
 	var billingReservation *store.BillingReservationParams
 	if r.Method == http.MethodPost && !prepared.countTokens {
 		billingReservation = &store.BillingReservationParams{
-			RequestID: requestID, UserID: key.UserID, APIKeyID: key.ID, Model: model,
+			OmitSellerQuota: !s.supportsMixedRequest(prepared, provider),
+			RequestID:       requestID, UserID: key.UserID, APIKeyID: key.ID, Model: model,
 			InputUSDPerMillion:       modelPricingInput,
 			CachedInputUSDPerMillion: modelPricingCached,
 			OutputUSDPerMillion:      modelPricingOutput,

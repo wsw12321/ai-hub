@@ -177,39 +177,24 @@ func apiKeyFrom(ctx context.Context) store.APIKey {
 
 func (s *Server) requireAPIKey(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, ok := gatewayAPIKey(r)
-		if !ok {
-			s.rejectAPIKey(w, r, "missing_or_invalid_bearer")
-			return
-		}
-		parsed, err := security.ParseAPIKey(raw)
-		if err != nil {
-			s.rejectAPIKey(w, r, "malformed_key")
-			return
-		}
-		key, lookupErr := s.store.LookupAPIKey(r.Context(), parsed.PublicID)
-		var expected security.APIKeyDigest
-		if lookupErr == nil && len(key.KeyHash) == len(expected) {
-			copy(expected[:], key.KeyHash)
-		}
-		_, verified, verifyErr := security.VerifyAPIKey(s.config.KeyPepper, raw, expected)
-		if verifyErr != nil {
-			s.logger.Error("API key verification configuration error", "request_id", httpx.RequestID(r.Context()))
-			httpx.WriteError(w, r, http.StatusInternalServerError, "server_error", "authentication_unavailable", "认证服务暂时不可用")
-			return
-		}
-		if lookupErr != nil || !verified || !hmac.Equal([]byte(key.PublicID), []byte(parsed.PublicID)) {
-			s.rejectAPIKey(w, r, "unknown_key")
-			return
-		}
-		now := time.Now().UTC()
-		if key.Status == store.StatusDisabled {
-			httpx.WriteError(w, r, http.StatusForbidden, "authentication_error", "key_disabled", "API Key 已被禁用")
-			return
-		}
-		if key.Status != store.StatusActive || !key.ExpiresAt.After(now) {
-			s.rejectAPIKey(w, r, "inactive_or_expired_key")
-			return
+		var key store.APIKey
+		if hop, ok := r.Context().Value(sellerQuotaHopKey{}).(sellerQuotaHop); ok {
+			var err error
+			key, err = s.store.WithUpstreamProvider(hop.provider).SellerQuotaKey(r.Context(), hop.buyer, hop.subscription, hop.account)
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					httpx.WriteError(w, r, http.StatusForbidden, "permission_error", "seller_quota_unavailable", "商家额度当前不可用")
+				} else {
+					internalError(s, w, r, "authorize seller quota request", err)
+				}
+				return
+			}
+		} else {
+			var ok bool
+			key, ok = s.verifyBearerKey(w, r)
+			if !ok {
+				return
+			}
 		}
 		if key.UserStatus != store.StatusActive {
 			httpx.WriteError(w, r, http.StatusForbidden, "authentication_error", "user_disabled", "账号已被禁用")
@@ -222,6 +207,44 @@ func (s *Server) requireAPIKey(next http.Handler) http.Handler {
 		ctx := context.WithValue(r.Context(), apiKeyContextKey, key)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func (s *Server) verifyBearerKey(w http.ResponseWriter, r *http.Request) (store.APIKey, bool) {
+	raw, ok := gatewayAPIKey(r)
+	if !ok {
+		s.rejectAPIKey(w, r, "missing_or_invalid_bearer")
+		return store.APIKey{}, false
+	}
+	parsed, err := security.ParseAPIKey(raw)
+	if err != nil {
+		s.rejectAPIKey(w, r, "malformed_key")
+		return store.APIKey{}, false
+	}
+	key, lookupErr := s.store.LookupAPIKey(r.Context(), parsed.PublicID)
+	var expected security.APIKeyDigest
+	if lookupErr == nil && len(key.KeyHash) == len(expected) {
+		copy(expected[:], key.KeyHash)
+	}
+	_, verified, verifyErr := security.VerifyAPIKey(s.config.KeyPepper, raw, expected)
+	if verifyErr != nil {
+		s.logger.Error("API key verification configuration error", "request_id", httpx.RequestID(r.Context()))
+		httpx.WriteError(w, r, http.StatusInternalServerError, "server_error", "authentication_unavailable", "认证服务暂时不可用")
+		return store.APIKey{}, false
+	}
+	if lookupErr != nil || !verified || !hmac.Equal([]byte(key.PublicID), []byte(parsed.PublicID)) {
+		s.rejectAPIKey(w, r, "unknown_key")
+		return store.APIKey{}, false
+	}
+	now := time.Now().UTC()
+	if key.Status == store.StatusDisabled {
+		httpx.WriteError(w, r, http.StatusForbidden, "authentication_error", "key_disabled", "API Key 已被禁用")
+		return store.APIKey{}, false
+	}
+	if key.Status != store.StatusActive || !key.ExpiresAt.After(now) {
+		s.rejectAPIKey(w, r, "inactive_or_expired_key")
+		return store.APIKey{}, false
+	}
+	return key, true
 }
 
 func (s *Server) rejectAPIKey(w http.ResponseWriter, r *http.Request, reason string) {

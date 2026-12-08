@@ -236,16 +236,32 @@ test("sellers see sold subscriptions like the buyer, with used-up ones archived"
   assert.match(empty.node("my-sold-summary").textContent, /还没有人购买/);
 });
 
+test("the seller editor defaults new plans on and restores each saved setting", () => {
+  const ui = dashboard("member");
+  ui.form("seller-plan-form", Object.fromEntries(["name", "description", "price_usd", "tier", "period_days", "allowance_usd",
+    "min_period_count", "purchase_limit", "active", "use_own_quota"].map(name => [name, ""])));
+  ui.run("loadFormModelPicker = () => {}; openSellerPlanEditor({use_own_quota: false})");
+  const checkbox = ui.node("seller-plan-form").elements.use_own_quota;
+  assert.equal(checkbox.checked, false);
+  ui.run("openSellerPlanEditor()");
+  assert.equal(checkbox.checked, true);
+  ui.run("openSellerPlanEditor({use_own_quota: true})");
+  assert.equal(checkbox.checked, true);
+});
+
 test("the seller editor validates and keeps an unconfirmed operation for retry", async () => {
   const ui = dashboard("member", {enabled: true, max_plans_per_user: 3});
   ui.responses.push(myPlans, mySalesResponse, mySoldResponse);
   await ui.run("loadMySellerPlans()");
-  const values = {name: "新套餐", description: "说明", price_usd: "3", tier: "day", period_days: "1", allowance_usd: "20", min_period_count: "1", purchase_limit: "10", active: "true"};
+  const values = {use_own_quota: "", name: "新套餐", description: "说明", price_usd: "3", tier: "day", period_days: "1", allowance_usd: "20", min_period_count: "1", purchase_limit: "10", active: "true"};
   ui.form("seller-plan-form", values);
   ui.node("seller-plan-models").modelPicker = {values: () => ["gpt-test"]};
+  ui.node("seller-plan-form").elements.use_own_quota.checked = true;
   const payload = JSON.parse(ui.run('JSON.stringify(sellerPlanPayload(byId("seller-plan-form"), ["gpt-test"]))'));
   assert.deepEqual(payload, {name: "新套餐", description: "说明", price_usd: "3", tier: "day", period_days: 1, allowance_usd: "20",
-    model_ids: ["gpt-test"], min_period_count: 1, purchase_limit: 10, active: true});
+    model_ids: ["gpt-test"], min_period_count: 1, purchase_limit: 10, use_own_quota: true, active: true});
+  ui.node("seller-plan-form").elements.use_own_quota.checked = false;
+  assert.equal(ui.run('sellerPlanPayload(byId("seller-plan-form"), ["gpt-test"]).use_own_quota'), false);
   ui.form("seller-plan-form", {...values, name: " "});
   assert.throws(() => ui.run('sellerPlanPayload(byId("seller-plan-form"), ["gpt-test"])'), /套餐名称/);
   ui.form("seller-plan-form", {...values, purchase_limit: "-3"});

@@ -88,7 +88,7 @@ func TestMarketplacePostgresIntegration(t *testing.T) {
 	}
 	create := func(seller User, name, price string) SellerPlan {
 		t.Helper()
-		plan, err := s.CreateSellerPlan(ctx, SellerPlanParams{BillingWriteParams: billingIntegrationWrite(t, seller.ID, "publish", now),
+		plan, err := s.CreateSellerPlan(ctx, SellerPlanParams{UseOwnQuota: new(false), BillingWriteParams: billingIntegrationWrite(t, seller.ID, "publish", now),
 			Name: name + " " + suffix, Description: "seller plan " + name, PriceUSD: price, Tier: BillingTierDay,
 			AllowanceUSD: "10", ModelIDs: []string{"billing-priced-model"}, MinPeriodCount: 1, Active: true})
 		if err != nil {

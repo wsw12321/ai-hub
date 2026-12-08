@@ -3,6 +3,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -133,10 +134,10 @@ func TestLocalSupplierGatewayIntegration(t *testing.T) {
 	s.upstream = withManagement(gatewayproxy.New(u, "fixture"))
 	useLedger(s, s.upstream)
 	s.anthropic, s.antigravity = nil, nil
-	send := func() *httptest.ResponseRecorder {
+	sendWith := func(token string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(`{"model":"`+model+`","input":"hello","prompt_cache_key":"same-chat"}`))
 		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set("Authorization", "Bearer "+caller)
+		r.Header.Set("Authorization", "Bearer "+token)
 		w := httptest.NewRecorder()
 		s.Handler().ServeHTTP(w, r)
 		if held := heldDuringStream.Swap(0); held != 0 {
@@ -147,6 +148,7 @@ func TestLocalSupplierGatewayIntegration(t *testing.T) {
 		}
 		return w
 	}
+	send := func() *httptest.ResponseRecorder { return sendWith(caller) }
 	for i := int32(1); i <= 2; i++ {
 		w := send()
 		if w.Code != 200 || calls.Load() != i {
@@ -207,4 +209,163 @@ func TestLocalSupplierGatewayIntegration(t *testing.T) {
 	if err := s.store.DB().QueryRowContext(ctx, "SELECT count(*) FROM concurrency_leases").Scan(&leases); err != nil || leases != 0 {
 		t.Fatalf("leases after exhausted chain=%d: %v", leases, err)
 	}
+
+	t.Run("seller plan falls back to the seller's group with zero personal balance", func(t *testing.T) {
+		noOfficial.Store(false)
+		buyer, _, _ := profileHTTPMember(t, f, "quota-buyer")
+		seller, _, _ := profileHTTPMember(t, f, "quota-seller")
+		buyerToken, buyerKeyID := makeKey(buyer.ID, "plan buyer")
+		write := func(user string) store.BillingWriteParams {
+			return store.BillingWriteParams{OperationID: uuid.NewString(), ActorUserID: user, Reason: "test seller quota", At: time.Now().UTC()}
+		}
+		group, err := s.store.PutGroup(ctx, store.PutGroupParams{BillingWriteParams: write(f.owner.ID), Name: "seller group", LimitUSD: "10", Period: "day", ModelIDs: []string{model}, ModelIDsSet: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.store.SetGroupMembers(ctx, store.SetGroupMembersParams{BillingWriteParams: write(f.owner.ID), GroupID: group.ID, Action: "add", UserIDs: []string{seller.ID}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.store.SetGroupUpstreamAccounts(ctx, store.SetGroupUpstreamAccountsParams{BillingWriteParams: write(f.owner.ID), GroupID: group.ID, Provider: "codex", Strategy: "selected", AccountIDs: []string{officialID}}); err != nil {
+			t.Fatal(err)
+		}
+		publish := func(owner string) store.SellerPlan {
+			t.Helper()
+			plan, err := s.store.CreateSellerPlan(ctx, store.SellerPlanParams{BillingWriteParams: write(owner), Name: "own quota", PriceUSD: "1", Tier: "day", AllowanceUSD: "10", ModelIDs: []string{model}, Active: true})
+			if err != nil || !plan.UseOwnQuota {
+				t.Fatalf("default quota setting: %+v %v", plan, err)
+			}
+			review := store.PlanReviewWriteParams{PlanID: plan.ID, Version: plan.Version, ActorUserID: owner, At: time.Now()}
+			if _, err = s.store.SubmitSellerPlan(ctx, review); err != nil {
+				t.Fatal(err)
+			}
+			review.ActorUserID = f.owner.ID
+			if _, err = s.store.ReviewSellerPlan(ctx, store.ReviewSellerPlanParams{PlanReviewWriteParams: review, Approve: true}); err != nil {
+				t.Fatal(err)
+			}
+			return plan
+		}
+		plan := publish(seller.ID)
+		if _, err = s.store.AdjustUserBalance(ctx, store.AdjustUserBalanceParams{BillingWriteParams: write(f.owner.ID), UserID: buyer.ID, USDAmount: "1"}); err != nil {
+			t.Fatal(err)
+		}
+		purchase := store.PurchaseBillingPlanParams{BillingWriteParams: write(buyer.ID), UserID: buyer.ID, PlanID: plan.ID, PlanVersion: plan.Version, PeriodCount: 1}
+		if _, err = s.store.PurchaseBillingPlan(ctx, purchase); !errors.Is(err, store.ErrThirdPartyAcknowledgement) {
+			t.Fatalf("missing buyer consent: %v", err)
+		}
+		purchase.AcknowledgeThirdParty = true
+		tx, err := s.store.PurchaseBillingPlan(ctx, purchase)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.store.AdjustUserBalance(ctx, store.AdjustUserBalanceParams{BillingWriteParams: write(f.owner.ID), UserID: seller.ID, USDAmount: "-1"}); err != nil {
+			t.Fatal(err)
+		}
+		before := calls.Load()
+		if w := sendWith(buyerToken); w.Code != 200 || calls.Load() != before+1 {
+			t.Fatalf("group fallback: %d %s, calls %d", w.Code, w.Body, calls.Load()-before)
+		}
+		var matched int
+		err = s.store.DB().QueryRowContext(ctx, `SELECT count(*) FROM usage_requests outer_req
+            JOIN usage_requests inner_req ON inner_req.request_id=outer_req.upstream_request_id
+            JOIN billing_charge_allocations buyer_charge ON buyer_charge.request_id=outer_req.request_id
+            JOIN billing_charge_allocations seller_charge ON seller_charge.request_id=inner_req.request_id
+            WHERE outer_req.api_key_id=$1 AND inner_req.user_id=$2 AND inner_req.key_prefix='plan-quota'
+              AND inner_req.upstream_account_id=$3 AND buyer_charge.source_type='subscription' AND seller_charge.source_type='group'`,
+			buyerKeyID, seller.ID, officialID).Scan(&matched)
+		if err != nil || matched != 1 {
+			t.Fatalf("linked subscription and group charges=%d: %v", matched, err)
+		}
+		// A sticky fallback must yield to a newly available normal supplier.
+		sellerToken, _ := makeKey(seller.ID, "normal loopback")
+		const normalID = "4444444444444444"
+		encrypted, err := security.EncryptSupplierKey(pepper, normalID, sellerToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		repo := s.store.WithUpstreamOwner(seller.ID)
+		if err = repo.CreateModelSupplier(ctx, store.ModelSupplier{ID: normalID, Provider: "codex", BaseURL: s.localSupplierBase("v1"), Models: []string{model}, Ciphertext: encrypted}, "", store.EgressActor{UserID: seller.ID}); err != nil {
+			t.Fatal(err)
+		}
+		scope, err := s.store.SetPlanProviderScope(ctx, store.SetPlanProviderScopeParams{PlanID: plan.ID, SellerUserID: seller.ID, Mode: "selected", AccountIDs: []string{normalID}, ActorUserID: seller.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w := sendWith(buyerToken); w.Code != 200 || calls.Load() != before+2 {
+			t.Fatalf("normal loopback: %d %s", w.Code, w.Body)
+		}
+		err = s.store.DB().QueryRowContext(ctx, `SELECT count(*) FROM usage_requests WHERE api_key_id=$1 AND upstream_account_id=$2 AND state='completed'`, buyerKeyID, normalID).Scan(&matched)
+		if err != nil || matched != 1 {
+			t.Fatalf("normal supplier was not preferred: %d %v", matched, err)
+		}
+		if _, err = s.store.SetThirdPartyConsent(ctx, store.SetThirdPartyConsentParams{UserID: buyer.ID, SubscriptionID: tx.Subscription.ID, Acknowledged: false}); err != nil {
+			t.Fatal(err)
+		}
+		if w := sendWith(buyerToken); w.Code < 400 || calls.Load() != before+2 {
+			t.Fatalf("withdrawn consent: %d %s", w.Code, w.Body)
+		}
+		if err = repo.SetModelSupplierEnabled(ctx, normalID, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.store.SetThirdPartyConsent(ctx, store.SetThirdPartyConsentParams{UserID: buyer.ID, SubscriptionID: tx.Subscription.ID, Acknowledged: true}); err != nil {
+			t.Fatal(err)
+		}
+		edit := store.SellerPlanParams{BillingWriteParams: write(seller.ID), PlanID: plan.ID, Version: plan.Version, Name: plan.Name,
+			PriceUSD: plan.PriceUSD, Tier: plan.Tier, PeriodDays: plan.PeriodDays, AllowanceUSD: plan.AllowanceUSD, ModelIDs: plan.ModelIDs,
+			MinPeriodCount: plan.MinPeriodCount, Active: plan.Active, UseOwnQuota: new(false)}
+		off, err := s.store.UpdateSellerPlan(ctx, edit)
+		if err != nil || off.UseOwnQuota || off.Version != plan.Version+1 {
+			t.Fatalf("opt out: %+v %v", off, err)
+		}
+		if w := sendWith(buyerToken); w.Code < 400 || calls.Load() != before+2 {
+			t.Fatalf("disabled fallback: %d %s", w.Code, w.Body)
+		}
+		edit.BillingWriteParams, edit.Version, edit.UseOwnQuota = write(seller.ID), off.Version, new(true)
+		if _, err = s.store.UpdateSellerPlan(ctx, edit); err != nil {
+			t.Fatal(err)
+		}
+
+		// With reciprocal subscriptions, the two built-in suppliers can
+		// each serve once. On return to the buyer only personal cash remains.
+		reverse := publish(buyer.ID)
+		if _, err = s.store.SetGroupMembers(ctx, store.SetGroupMembersParams{BillingWriteParams: write(f.owner.ID), GroupID: group.ID, Action: "remove", UserIDs: []string{seller.ID}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.store.AdjustUserBalance(ctx, store.AdjustUserBalanceParams{BillingWriteParams: write(f.owner.ID), UserID: seller.ID, USDAmount: "1"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.store.PurchaseBillingPlan(ctx, store.PurchaseBillingPlanParams{BillingWriteParams: write(seller.ID), UserID: seller.ID,
+			PlanID: reverse.ID, PlanVersion: reverse.Version, PeriodCount: 1, AcknowledgeThirdParty: true}); err != nil {
+			t.Fatal(err)
+		}
+		if w := sendWith(buyerToken); w.Code != 200 || calls.Load() != before+3 {
+			t.Fatalf("reciprocal plans: %d %s", w.Code, w.Body)
+		}
+		err = s.store.DB().QueryRowContext(ctx, `SELECT count(*) FROM usage_requests a
+            JOIN usage_requests b ON b.request_id=a.upstream_request_id JOIN usage_requests c ON c.request_id=b.upstream_request_id
+            JOIN billing_charge_allocations last_charge ON last_charge.request_id=c.request_id
+            WHERE a.api_key_id=$1 AND b.user_id=$2 AND c.user_id=$3 AND last_charge.source_type='cash'
+              AND b.key_prefix='plan-quota' AND c.key_prefix='plan-quota' AND c.upstream_account_id=$4`,
+			buyerKeyID, seller.ID, buyer.ID, officialID).Scan(&matched)
+		if err != nil || matched != 1 {
+			t.Fatalf("reciprocal loopbacks ending in cash=%d: %v", matched, err)
+		}
+		// A full selected pool can still use the built-in route when CPA
+		// has no eligible official account in that pool.
+		ids := make([]string, store.MaxUpstreamAllocationCandidates)
+		for i := range ids {
+			ids[i] = fmt.Sprintf("%016x", i+1)
+		}
+		if _, err = s.store.DB().ExecContext(ctx, `INSERT INTO upstream_accounts(id,provider,owner_user_id,credential_kind,status)
+            SELECT id,'codex',$1,'oauth','available' FROM unnest($2::text[]) id`, seller.ID, ids); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.store.SetPlanProviderScope(ctx, store.SetPlanProviderScopeParams{PlanID: plan.ID, SellerUserID: seller.ID, Mode: "selected",
+			ExpectedRevision: scope.Revision, AccountIDs: ids, ActorUserID: seller.ID}); err != nil {
+			t.Fatal(err)
+		}
+		if w := sendWith(buyerToken); w.Code != 200 || calls.Load() != before+4 {
+			t.Fatalf("full selected pool with fallback: %d %s", w.Code, w.Body)
+		}
+
+	})
 }
