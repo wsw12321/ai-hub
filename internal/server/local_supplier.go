@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/wsw/codex-gateway/internal/egress"
+	"github.com/wsw/codex-gateway/internal/httpx"
 )
 
 // Only the configured public API base can select in-process dispatch. Neither
@@ -28,6 +29,11 @@ func (s *Server) localSupplierBase(version string) string {
 }
 
 type supplierChainKey struct{}
+type sellerQuotaHopKey struct{}
+
+// Only localSupplierTransport can attach this authorization to an inner
+// request. Manual loopbacks continue to authenticate their own bearer key.
+type sellerQuotaHop struct{ buyer, subscription, account, provider string }
 
 func supplierChain(ctx context.Context) []string {
 	chain, _ := ctx.Value(supplierChainKey{}).([]string)
@@ -38,8 +44,9 @@ func supplierChain(ctx context.Context) []string {
 // The new request carries cancellation and the local chain, never the outer
 // caller's identity, request ID or accounting context.
 type localSupplierTransport struct {
-	handler http.Handler
-	account string
+	handler  http.Handler
+	account  string
+	quotaHop *sellerQuotaHop
 }
 
 func (t localSupplierTransport) RoundTrip(out *http.Request) (*http.Response, error) {
@@ -51,7 +58,11 @@ func (t localSupplierTransport) RoundTrip(out *http.Request) (*http.Response, er
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	chain := append(slices.Clone(supplierChain(out.Context())), t.account)
-	req := out.Clone(context.WithValue(ctx, supplierChainKey{}, chain))
+	ctx = context.WithValue(ctx, supplierChainKey{}, chain)
+	if t.quotaHop != nil {
+		ctx = context.WithValue(ctx, sellerQuotaHopKey{}, *t.quotaHop)
+	}
+	req := out.Clone(ctx)
 	req.RequestURI = req.URL.RequestURI()
 	req.RemoteAddr = "127.0.0.1:0"
 	reader, writer := io.Pipe()
@@ -62,6 +73,11 @@ func (t localSupplierTransport) RoundTrip(out *http.Request) (*http.Response, er
 	response := make(chan *http.Response, 1)
 	done := make(chan struct{})
 	w := &supplierResponseWriter{header: make(http.Header), body: writer, send: func(status int, header http.Header) {
+		// ForwardSupplier records Request-Id as the outer usage row's upstream
+		// request. Link to this gateway hop even when its own provider has an ID.
+		if t.quotaHop != nil {
+			header.Set("Request-Id", header.Get(httpx.RequestIDHeader))
+		}
 		response <- &http.Response{StatusCode: status, Header: header, Body: localSupplierBody{reader, cancel, done}, ContentLength: -1, Request: out}
 	}}
 	go func() {

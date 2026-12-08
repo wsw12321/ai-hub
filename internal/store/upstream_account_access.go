@@ -142,9 +142,9 @@ func (s *Store) ListUpstreamAccountAccess(ctx context.Context) ([]UpstreamAccoun
 	return result, rows.Err()
 }
 
-func upstreamCandidateArguments(userID string, ids []string) ([]any, []string, error) {
+func upstreamCandidateArguments(userID string, ids []string, limit int) ([]any, []string, error) {
 	parsed, err := uuid.Parse(userID)
-	if err != nil || parsed.String() != userID || len(ids) == 0 || len(ids) > MaxUpstreamAllocationCandidates {
+	if err != nil || parsed.String() != userID || len(ids) == 0 || len(ids) > limit {
 		return nil, nil, fmt.Errorf("%w: invalid upstream user or candidates", ErrInvalid)
 	}
 	args := []any{userID}
@@ -167,7 +167,7 @@ func (s *Store) EligibleUpstreamAccounts(ctx context.Context, userID string, ids
 	if !s.validUpstreamProvider() {
 		return nil, fmt.Errorf("%w: invalid upstream provider", ErrInvalid)
 	}
-	args, values, err := upstreamCandidateArguments(userID, ids)
+	args, values, err := upstreamCandidateArguments(userID, ids, MaxUpstreamAllocationCandidates)
 	if err != nil {
 		return nil, err
 	}

@@ -100,7 +100,7 @@ func accountScopeSQL(alias, placeholder string) string {
 	}
 	return "(" + prefix + "owner_user_id IS NOT DISTINCT FROM " + placeholder + "::uuid AND (" +
 		placeholder + "::uuid IS NULL OR " + prefix + "credential_removed_at IS NULL) AND " +
-		prefix + "owner_deleted_at IS NULL)"
+		prefix + "owner_deleted_at IS NULL AND " + prefix + "credential_kind<>'plan_quota')"
 }
 
 func (s *Store) upstreamProviderName() string {

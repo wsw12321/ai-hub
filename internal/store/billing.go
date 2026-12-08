@@ -202,7 +202,9 @@ type BillingReservationParams struct {
 	// UpstreamProvider selects the account-pool namespace of every funding
 	// layer. Empty means Codex.
 	UpstreamProvider string
-	Now              time.Time
+	// OmitSellerQuota excludes Gateway-only routes on endpoints without local supplier dispatch.
+	OmitSellerQuota bool
+	Now             time.Time
 }
 
 type BillingReservation struct {

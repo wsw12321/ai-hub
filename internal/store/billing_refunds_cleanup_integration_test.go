@@ -21,7 +21,7 @@ func TestBillingRefundHistoryCleanupRetainsRefundableSalesPostgresIntegration(t 
 		VALUES('8e61b5ac7203bcde','codex','available','shared',$1)`, seller.ID); err != nil {
 		t.Fatal(err)
 	}
-	plan, err := f.s.CreateSellerPlan(f.ctx, SellerPlanParams{
+	plan, err := f.s.CreateSellerPlan(f.ctx, SellerPlanParams{UseOwnQuota: new(false),
 		BillingWriteParams: billingIntegrationWrite(t, seller.ID, "seller plan for cleanup", f.now),
 		Name:               "Seller plan", Tier: BillingTierDay, PriceUSD: "2", AllowanceUSD: "10", Active: true,
 		ModelIDs: []string{"billing-priced-model"},

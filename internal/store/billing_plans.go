@@ -296,6 +296,7 @@ func (s *Store) UpdateBillingPlan(ctx context.Context, params UpdateBillingPlanP
 // sellerPlanWrite carries the seller side of a plan write (stage 4). A nil
 // value writes a platform plan, which only ever matches platform plans.
 type sellerPlanWrite struct {
+	UseOwnQuota  *bool
 	SellerUserID string
 	Description  string
 }
@@ -341,6 +342,9 @@ func (s *Store) writeBillingPlan(ctx context.Context, params BillingWriteParams,
 	}
 	if seller != nil {
 		fingerprintParts = append(fingerprintParts, "seller", seller.SellerUserID, seller.Description)
+		if seller.UseOwnQuota != nil {
+			fingerprintParts = append(fingerprintParts, "use_own_quota", strconv.FormatBool(*seller.UseOwnQuota))
+		}
 	}
 	if plan.ChannelID != "" {
 		fingerprintParts = append(fingerprintParts, "channel", plan.ChannelID)
@@ -402,6 +406,12 @@ func (s *Store) writeBillingPlan(ctx context.Context, params BillingWriteParams,
 		if err != nil {
 			return mapDBError("save billing plan", err)
 		}
+		if seller != nil && (create || seller.UseOwnQuota != nil) {
+			enabled := seller.UseOwnQuota == nil || *seller.UseOwnQuota
+			if err := saveSellerQuotaSettingTx(ctx, tx, seller.SellerUserID, &result, plan.Version, enabled); err != nil {
+				return err
+			}
+		}
 		purchases, err := savePlanPurchaseLimitTx(ctx, tx, result.ID, purchaseLimit, params.At)
 		if err != nil {
 			return err
@@ -418,7 +428,11 @@ func (s *Store) writeBillingPlan(ctx context.Context, params BillingWriteParams,
 		if err := finishBillingOperationTx(ctx, tx, params.OperationID, ledgerID); err != nil {
 			return err
 		}
-		return appendBillingAuditTx(ctx, tx, params, "billing."+opType, "billing_plan", result.ID, map[string]any{"operation_id": params.OperationID, "plan": billingPlanAuditMetadata(result)})
+		metadata := billingPlanAuditMetadata(result)
+		if seller != nil && seller.UseOwnQuota != nil {
+			metadata["use_own_quota"] = *seller.UseOwnQuota
+		}
+		return appendBillingAuditTx(ctx, tx, params, "billing."+opType, "billing_plan", result.ID, map[string]any{"operation_id": params.OperationID, "plan": metadata})
 	})
 	return result, err
 }

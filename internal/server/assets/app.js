@@ -14367,7 +14367,7 @@ function renderMySellerPlans() {
   const create = byId("my-plan-create");
   if (create) create.disabled = plans.length >= limit || Boolean(sellerPlanOperation);
   if (!plans.length) {
-    host.replaceChildren(element("p", {className: "muted", text: "还没有发布套餐。先在“我的供应商”添加账号，再发布套餐并提交审核。"}));
+    host.replaceChildren(element("p", {className: "muted", text: "还没有发布套餐。创建套餐后可提交审核。"}));
     return;
   }
   host.replaceChildren(...plans.map((plan) => {
@@ -14493,6 +14493,7 @@ function openSellerPlanEditor(plan = null) {
     tier: plan?.tier || "day", period_days: plan?.period_days || 1, allowance_usd: plan?.allowance_usd || "",
     min_period_count: plan?.min_period_count || 1, purchase_limit: planPurchaseLimit(plan),
     active: String(plan ? plan.active === true : true)})) form.elements[name].value = String(value);
+  form.elements.use_own_quota.checked = plan ? plan.use_own_quota === true : true;
   byId("seller-plan-dialog-title").textContent = plan ? "编辑套餐" : "发布套餐";
   byId("seller-plan-review-warning").classList.toggle("hidden", !plan || plan.review_status === "draft");
   setLocalMessage(form);
@@ -14506,7 +14507,7 @@ function sellerPlanPayload(form, models) {
   const payload = {name: value("name"), description: value("description"), price_usd: value("price_usd"), tier: value("tier"),
     period_days: billingFormPeriodDays(form), allowance_usd: value("allowance_usd"),
     model_ids: models, min_period_count: billingPlanPeriodCount(value("min_period_count")),
-    purchase_limit: planPurchaseLimitInput(value("purchase_limit")), active: value("active") === "true"};
+    purchase_limit: planPurchaseLimitInput(value("purchase_limit")), use_own_quota: form.elements.use_own_quota.checked, active: value("active") === "true"};
   if (!payload.name) throw new Error("请输入套餐名称。");
   if ([...payload.description].length > 1000) throw new Error("套餐说明最多 1000 个字。");
   billingPlanTotal(payload.price_usd, 1);

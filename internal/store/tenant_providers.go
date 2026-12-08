@@ -44,7 +44,7 @@ func (o UpstreamAccountOwnership) InScope(owner string) bool {
 	if !o.Exists {
 		return owner == ""
 	}
-	if o.OwnerDeleted || o.OwnerUserID != owner {
+	if o.OwnerDeleted || o.CredentialKind == "plan_quota" || o.OwnerUserID != owner {
 		return false
 	}
 	return owner == "" || !o.CredentialRemoved
@@ -72,7 +72,7 @@ func (s *Store) UpstreamAccountOwnership(ctx context.Context, id string) (Upstre
 // provider and kind together.
 func (s *Store) CountTenantAccounts(ctx context.Context, owner string) (int, error) {
 	var count int
-	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM upstream_accounts WHERE owner_user_id=$1::uuid AND credential_removed_at IS NULL`, owner).Scan(&count)
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM upstream_accounts WHERE owner_user_id=$1::uuid AND credential_removed_at IS NULL AND credential_kind<>'plan_quota'`, owner).Scan(&count)
 	return count, mapDBError("count tenant accounts", err)
 }
 
@@ -92,7 +92,7 @@ func checkTenantAccountLimitTx(ctx context.Context, tx *sql.Tx, owner string) er
 	}
 	var limit, count int
 	err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT max_accounts_per_user FROM marketplace_settings WHERE singleton), 0),
-		(SELECT count(*) FROM upstream_accounts WHERE owner_user_id=$1::uuid AND credential_removed_at IS NULL)`, owner).Scan(&limit, &count)
+		(SELECT count(*) FROM upstream_accounts WHERE owner_user_id=$1::uuid AND credential_removed_at IS NULL AND credential_kind<>'plan_quota')`, owner).Scan(&limit, &count)
 	if err != nil {
 		return mapDBError("count tenant accounts", err)
 	}
@@ -373,7 +373,7 @@ func (s *Store) TransferUpstreamAccountOwner(ctx context.Context, params Transfe
 		var owner string
 		var removed bool
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(owner_user_id::text,''), credential_removed_at IS NOT NULL
-			FROM upstream_accounts WHERE id=$1 AND provider=$2 FOR UPDATE`, params.AccountID, s.upstreamProviderName()).Scan(&owner, &removed); err != nil {
+			FROM upstream_accounts WHERE id=$1 AND provider=$2 AND credential_kind<>'plan_quota' FOR UPDATE`, params.AccountID, s.upstreamProviderName()).Scan(&owner, &removed); err != nil {
 			return mapDBError("find transferred account", err)
 		}
 		if removed {
@@ -414,7 +414,7 @@ func (s *Store) SetUpstreamAccountSuspended(ctx context.Context, params SetUpstr
 		var previous bool
 		var owner string
 		if err := tx.QueryRowContext(ctx, `SELECT admin_suspended, owner_user_id::text FROM upstream_accounts
-			WHERE id=$1 AND owner_user_id IS NOT NULL AND credential_removed_at IS NULL FOR UPDATE`, params.AccountID).Scan(&previous, &owner); err != nil {
+			WHERE id=$1 AND owner_user_id IS NOT NULL AND credential_kind<>'plan_quota' AND credential_removed_at IS NULL FOR UPDATE`, params.AccountID).Scan(&previous, &owner); err != nil {
 			return mapDBError("find suspended account", err)
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE upstream_accounts SET admin_suspended=$2 WHERE id=$1`, params.AccountID, params.Suspended); err != nil {
@@ -486,7 +486,7 @@ func (s *Store) listTenantUpstreamAccounts(ctx context.Context, id string) ([]Te
 		FROM upstream_accounts a JOIN users u ON u.id=a.owner_user_id
 		LEFT JOIN upstream_account_egress b ON b.account_id=a.id
 		LEFT JOIN egress_servers n ON n.id=b.node_id
-		WHERE a.owner_user_id IS NOT NULL AND a.credential_removed_at IS NULL AND ($1='' OR a.id=$1)
+		WHERE a.owner_user_id IS NOT NULL AND a.credential_kind<>'plan_quota' AND a.credential_removed_at IS NULL AND ($1='' OR a.id=$1)
 		ORDER BY u.username, a.provider, a.id`, id)
 	if err != nil {
 		return nil, mapDBError("list tenant accounts", err)

@@ -185,7 +185,7 @@ func (s *Store) SetPlanProviderScope(ctx context.Context, params SetPlanProvider
 		}
 		if len(params.AccountIDs) > 0 {
 			rows, err := tx.QueryContext(ctx, `SELECT provider, count(*) FROM upstream_accounts
-				WHERE id = ANY($1::text[]) AND owner_user_id IS NOT DISTINCT FROM $2::uuid AND credential_removed_at IS NULL
+				WHERE id = ANY($1::text[]) AND owner_user_id IS NOT DISTINCT FROM $2::uuid AND credential_removed_at IS NULL AND credential_kind<>'plan_quota'
 				GROUP BY provider`, params.AccountIDs, valueOrNil(params.SellerUserID))
 			if err != nil {
 				return mapDBError("check plan provider scope accounts", err)
@@ -306,7 +306,7 @@ func (s *Store) SubscriptionProviderScopes(ctx context.Context, userID string) (
 				scope.ThirdPartyAPI = uses
 			}
 			for _, provider := range []string{UpstreamProviderCodex, UpstreamProviderAnthropic, UpstreamProviderAntigravity} {
-				ids, err := resolvePlanPoolTx(ctx, tx, scope.PlanID, provider, !scope.Seller || scope.ThirdPartyAcknowledged)
+				ids, err := resolvePlanPoolTx(ctx, tx, scope.PlanID, provider, !scope.Seller || scope.ThirdPartyAcknowledged, true)
 				if err != nil {
 					return err
 				}
@@ -444,7 +444,7 @@ func (s *Store) PlanScopeCandidates(ctx context.Context, sellerUserID string) ([
 	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.provider,
 			COALESCE(NULLIF(a.alias,''), NULLIF(a.display_name,''), NULLIF(a.masked_email,''), a.id), NOT a.admin_suspended
 		FROM upstream_accounts a
-		WHERE a.owner_user_id IS NOT DISTINCT FROM $1::uuid AND a.credential_removed_at IS NULL
+		WHERE a.owner_user_id IS NOT DISTINCT FROM $1::uuid AND a.credential_removed_at IS NULL AND a.credential_kind<>'plan_quota'
 		ORDER BY a.provider, a.id`, valueOrNil(sellerUserID))
 	if err != nil {
 		return nil, mapDBError("list plan scope candidates", err)

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -133,7 +134,7 @@ func (s *Server) acquireSupplier(ctx context.Context, provider, id, model, root 
 	// The caller has just checked the supplier's eligibility in a layer of
 	// this request, which is what lets a member's supplier be found here.
 	value, err := s.findRoutableModelSupplier(ctx, provider, id)
-	if errors.Is(err, store.ErrNotFound) || err == nil && (!value.Enabled || !slices.Contains(value.Models, model)) {
+	if errors.Is(err, store.ErrNotFound) || err == nil && (!value.Enabled || (!value.OwnQuota && !slices.Contains(value.Models, model))) {
 		return store.ModelSupplier{}, false, nil
 	}
 	if err != nil {
@@ -308,10 +309,15 @@ func (s *Server) responseSupplierCatalog(ctx context.Context, user string, allow
 		return nil
 	}
 	var platform []string
+	quotaReachable := false
 	byID := make(map[string][]string)
 	usable := make(map[string]bool)
 	for _, value := range values {
 		if !value.Enabled {
+			continue
+		}
+		if value.OwnQuota {
+			quotaReachable = quotaReachable || slices.Contains(reachable, value.ID)
 			continue
 		}
 		byID[value.ID] = value.Models
@@ -341,6 +347,16 @@ func (s *Server) responseSupplierCatalog(ctx context.Context, user string, allow
 			}
 		}
 	}
+	if quotaReachable {
+		extra, err := repo.SellerQuotaModels(ctx, user)
+		if err == nil {
+			for _, model := range extra {
+				if _, ok := allowed[model]; ok && !slices.Contains(models, model) {
+					models = append(models, model)
+				}
+			}
+		}
+	}
 	slices.Sort(models)
 	return models
 }
@@ -349,9 +365,13 @@ func mixedUnavailable() *gatewayproxy.Failure {
 	return &gatewayproxy.Failure{Status: 503, Code: "upstream_allocation_unavailable", Type: "server_error", Message: "暂无可用的上游账号"}
 }
 
+func (s *Server) supportsMixedRequest(prepared preparedAPIRequest, provider string) bool {
+	return s.config.SuppliersEnabled && prepared.body != nil && prepared.body.replay != nil &&
+		(prepared.anthropic || prepared.gemini || provider == store.UpstreamProviderCodex && prepared.upstreamPath == "/v1/responses")
+}
+
 func (s *Server) forwardMixed(w http.ResponseWriter, r *http.Request, prepared preparedAPIRequest, provider string, options gatewayproxy.ForwardOptions, official func(http.ResponseWriter, *http.Request, gatewayproxy.ForwardOptions) (gatewayproxy.Result, *gatewayproxy.Failure)) (gatewayproxy.Result, *gatewayproxy.Failure, bool) {
-	if !s.config.SuppliersEnabled || r.Method != http.MethodPost || prepared.body == nil || prepared.body.replay == nil ||
-		!(prepared.anthropic || prepared.gemini || provider == store.UpstreamProviderCodex && prepared.upstreamPath == "/v1/responses") {
+	if r.Method != http.MethodPost || !s.supportsMixedRequest(prepared, provider) {
 		return gatewayproxy.Result{}, nil, false
 	}
 	ctx := r.Context()
@@ -361,9 +381,13 @@ func (s *Server) forwardMixed(w http.ResponseWriter, r *http.Request, prepared p
 		return gatewayproxy.Result{}, mixedUnavailable(), true
 	}
 	suppliers := make(map[string]bool)
+	ownQuota := make(map[string]bool)
 	var candidates []string
 	for _, value := range values {
-		if value.Enabled && slices.Contains(value.Models, prepared.model) {
+		if value.Enabled && (value.OwnQuota || slices.Contains(value.Models, prepared.model)) {
+			if value.OwnQuota {
+				ownQuota[value.ID] = true
+			}
 			suppliers[value.ID] = true
 			candidates = append(candidates, value.ID)
 		}
@@ -383,7 +407,13 @@ func (s *Server) forwardMixed(w http.ResponseWriter, r *http.Request, prepared p
 	}
 	chain := supplierChain(ctx)
 	candidates = slices.DeleteFunc(candidates, func(id string) bool { return slices.Contains(chain, id) })
-	if len(candidates) == 0 || len(candidates) > store.MaxUpstreamAllocationCandidates {
+	ordinary := 0
+	for _, id := range candidates {
+		if !ownQuota[id] {
+			ordinary++
+		}
+	}
+	if len(candidates) == 0 || ordinary > store.MaxUpstreamAllocationCandidates {
 		return gatewayproxy.Result{}, mixedUnavailable(), true
 	}
 	// Eligibility is judged per funding layer, exactly as for CPA's own
@@ -396,7 +426,7 @@ func (s *Server) forwardMixed(w http.ResponseWriter, r *http.Request, prepared p
 	for _, group := range groups {
 		var ids []string
 		for _, candidate := range candidates {
-			if group.AllAccounts || slices.Contains(group.AccountIDs, candidate) {
+			if group.AllAccounts && !ownQuota[candidate] || slices.Contains(group.AccountIDs, candidate) {
 				ids = append(ids, candidate)
 			}
 		}
@@ -446,7 +476,8 @@ func (s *Server) forwardMixed(w http.ResponseWriter, r *http.Request, prepared p
 		}
 		s.supplierRuntime.mu.Unlock()
 		layerOf := -1
-		if limits[bound] > 0 {
+		// A bound fallback must yield to a recovered primary on the next request.
+		if limits[bound] > 0 && !ownQuota[bound] {
 			id = bound
 			for i := range inLayer {
 				if inLayer[i][bound] {
@@ -457,17 +488,29 @@ func (s *Server) forwardMixed(w http.ResponseWriter, r *http.Request, prepared p
 		} else {
 			for i, group := range groups {
 				var layer []string
+				var fallback string
 				for _, candidate := range candidates {
 					if limits[candidate] > 0 && inLayer[i][candidate] {
-						layer = append(layer, candidate)
+						if ownQuota[candidate] {
+							fallback = candidate
+						} else {
+							layer = append(layer, candidate)
+						}
 					}
 				}
 				if len(layer) == 0 {
+					if fallback != "" {
+						id, layerOf = fallback, i
+						break
+					}
 					continue
 				}
 				id, err = repo.SelectLayerUpstreamAccount(ctx, options.UserID, store.UpstreamAllocationGroup{GroupID: group.GroupID, AccountIDs: layer}, time.Now())
 				if err != nil && !errors.Is(err, store.ErrNoUpstreamAccount) {
 					return result, mixedUnavailable(), true
+				}
+				if id == "" {
+					id = fallback
 				}
 				if id != "" {
 					layerOf = i
@@ -499,7 +542,7 @@ func (s *Server) forwardMixed(w http.ResponseWriter, r *http.Request, prepared p
 				defer func() {
 					s.supplierRuntime.release(id, root, conversation != "" && !prepared.countTokens && !result.CompletedAt.IsZero(), failure)
 				}()
-				return s.dispatchSupplier(writer, incoming, prepared, value, conversation)
+				return s.dispatchSupplier(writer, incoming, prepared, value, conversation, groups[layerOf].GroupID)
 			}()
 		} else {
 			pinned := options
@@ -538,29 +581,42 @@ func mixedRetryable(failure *gatewayproxy.Failure) bool {
 	return failure.Status == 429 || failure.Status >= 500 && failure.Code != "upstream_unavailable" && failure.Code != "upstream_timeout"
 }
 
-func (s *Server) dispatchSupplier(w http.ResponseWriter, incoming *http.Request, prepared preparedAPIRequest, value store.ModelSupplier, conversation string) (gatewayproxy.Result, *gatewayproxy.Failure) {
+func (s *Server) dispatchSupplier(w http.ResponseWriter, incoming *http.Request, prepared preparedAPIRequest, value store.ModelSupplier, conversation, subscription string) (gatewayproxy.Result, *gatewayproxy.Failure) {
 	ctx := incoming.Context()
 	failure := mixedUnavailable()
 	failure.Code = "supplier_egress_unavailable"
-	base, valid := egress.SupplierBaseURL(value.BaseURL, supplierVersion(value.Provider))
-	if !valid {
-		return gatewayproxy.Result{}, failure
-	}
-	key, err := security.DecryptSupplierKey(s.config.APIKeyEncryptionKey, value.ID, value.Ciphertext)
-	if err != nil {
-		return gatewayproxy.Result{}, failure
-	}
-	client, local := s.localSupplierClient(value.ID, base, supplierVersion(value.Provider))
-	if !local {
-		route, err := s.resolveAccountEgress(ctx, value.Provider, value.ID, "")
+	var base *url.URL
+	var client *http.Client
+	var key string
+	if value.OwnQuota {
+		version := supplierVersion(value.Provider)
+		base = &url.URL{Scheme: "https", Host: "localhost", Path: "/" + version}
+		hop := sellerQuotaHop{buyer: apiKeyFrom(ctx).UserID, subscription: subscription, account: value.ID, provider: value.Provider}
+		client = supplierHTTP(localSupplierTransport{handler: s.Handler(), account: value.ID, quotaHop: &hop})
+	} else {
+		var valid bool
+		base, valid = egress.SupplierBaseURL(value.BaseURL, supplierVersion(value.Provider))
+		if !valid {
+			return gatewayproxy.Result{}, failure
+		}
+		var err error
+		key, err = security.DecryptSupplierKey(s.config.APIKeyEncryptionKey, value.ID, value.Ciphertext)
 		if err != nil {
 			return gatewayproxy.Result{}, failure
 		}
-		transport, err := s.supplierTransport(value.ID, base.Hostname(), route)
-		if err != nil {
-			return gatewayproxy.Result{}, failure
+		var local bool
+		client, local = s.localSupplierClient(value.ID, base, supplierVersion(value.Provider))
+		if !local {
+			route, err := s.resolveAccountEgress(ctx, value.Provider, value.ID, "")
+			if err != nil {
+				return gatewayproxy.Result{}, failure
+			}
+			transport, err := s.supplierTransport(value.ID, base.Hostname(), route)
+			if err != nil {
+				return gatewayproxy.Result{}, failure
+			}
+			client = supplierHTTP(transport)
 		}
-		client = supplierHTTP(transport)
 	}
 	defer client.CloseIdleConnections()
 	base.Path += strings.TrimPrefix(prepared.upstreamPath, "/"+supplierVersion(value.Provider))
@@ -583,7 +639,9 @@ func (s *Server) dispatchSupplier(w http.ResponseWriter, incoming *http.Request,
 			request.Header.Add(name, value)
 		}
 	}
-	supplierHeaders(request.Header, value.Provider, key)
+	if !value.OwnQuota {
+		supplierHeaders(request.Header, value.Provider, key)
+	}
 	s.rememberActiveAttribution(httpx.RequestID(ctx), value.ID)
 	s.rememberActiveConversation(httpx.RequestID(ctx), conversation)
 	return gatewayproxy.ForwardSupplier(ctx, w, request, client, value.Provider, prepared.upstreamPath, prepared.model, value.ID, conversation)

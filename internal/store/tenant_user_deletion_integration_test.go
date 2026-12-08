@@ -234,7 +234,7 @@ func TestTenantUserDeletionPostgresIntegration(t *testing.T) {
 
 	t.Run("a seller's deleted plans go once nothing names them", func(t *testing.T) {
 		seller := member("retired")
-		plan, err := s.CreateSellerPlan(ctx, SellerPlanParams{BillingWriteParams: billingIntegrationWrite(t, seller.ID, "publish", old),
+		plan, err := s.CreateSellerPlan(ctx, SellerPlanParams{UseOwnQuota: new(false), BillingWriteParams: billingIntegrationWrite(t, seller.ID, "publish", old),
 			Name: "Retired " + suffix, PriceUSD: "1", Tier: BillingTierDay, AllowanceUSD: "1",
 			ModelIDs: []string{"billing-priced-model"}, MinPeriodCount: 1, Active: true})
 		if err != nil {
@@ -264,7 +264,7 @@ func TestTenantUserDeletionPostgresIntegration(t *testing.T) {
 	t.Run("old sales go with their ledger entries and free the seller", func(t *testing.T) {
 		seller, buyer := member("old-seller"), member("old-buyer")
 		account(seller, true)
-		plan, err := s.CreateSellerPlan(ctx, SellerPlanParams{BillingWriteParams: billingIntegrationWrite(t, seller.ID, "publish", old),
+		plan, err := s.CreateSellerPlan(ctx, SellerPlanParams{UseOwnQuota: new(false), BillingWriteParams: billingIntegrationWrite(t, seller.ID, "publish", old),
 			Name: "Old " + suffix, PriceUSD: "2", Tier: BillingTierDay, AllowanceUSD: "1",
 			ModelIDs: []string{"billing-priced-model"}, MinPeriodCount: 1, Active: true})
 		if err != nil {
@@ -361,7 +361,7 @@ func TestTenantUserDeletionPostgresIntegration(t *testing.T) {
 	t.Run("sales and buyers' subscriptions block both sides", func(t *testing.T) {
 		seller, buyer := member("seller"), member("buyer")
 		account(seller, false)
-		plan, err := s.CreateSellerPlan(ctx, SellerPlanParams{BillingWriteParams: billingIntegrationWrite(t, seller.ID, "publish", now),
+		plan, err := s.CreateSellerPlan(ctx, SellerPlanParams{UseOwnQuota: new(false), BillingWriteParams: billingIntegrationWrite(t, seller.ID, "publish", now),
 			Name: "Sold " + suffix, PriceUSD: "2", Tier: BillingTierDay, AllowanceUSD: "1",
 			ModelIDs: []string{"billing-priced-model"}, MinPeriodCount: 1, Active: true})
 		if err != nil {
