@@ -2,7 +2,7 @@
 
 > **历史记录。** 本页描述旧 Antigravity 桥接时期的流程。旧桥接、凭证迁移工具与源码补丁镜像已于
 > 2026-11-13 删除（[路线图第 8 步](cpa-plugin-roadmap.md#8-改为默认并清理)）：Antigravity 由 CPA
-> 在同一进程中提供，账号在“CPA 授权管理”页面授权，文中的桥接、`legacy-bridge` profile、
+> 在同一进程中提供，账号在“上游账号”页面授权，文中的桥接、`legacy-bridge` profile、
 > 命令行登录与回滚步骤都已不可用。当前流程见[兼容层升级规程](compatibility-upgrades.md)和
 > [运维手册](operations.md#cpa-插件镜像的升级与回退)。
 
@@ -17,8 +17,8 @@
 错误只输出固定诊断；令牌不出现在日志、命令参数或浏览器中。
 
 若强制刷新在 Google 身份验证之前失败，工具会隔离该账号，并且**不会凭旧 access token、
-掩码邮箱或账号名构造 Google subject 映射**。CPA 面板没有“任意旧账号 ID 绑定”功能，
-此时不要在面板新建通用 CPA OAuth 账号来替代原账号，否则它会成为不同的 Gateway 账号。
+掩码邮箱或账号名构造 Google subject 映射**。“上游账号”页面没有“任意旧账号 ID 绑定”功能，
+此时不要在页面新建通用 CPA OAuth 账号来替代原账号，否则它会成为不同的 Gateway 账号。
 应在仍保留的服务端旧 Registry 槽位中重新授权，再重跑前向迁移：
 
 ```sh

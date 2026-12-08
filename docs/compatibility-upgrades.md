@@ -38,7 +38,7 @@ Gateway 不自行构造供应商请求，也不通过补丁改变 CPA 生成请�
 | 请求拦截 | 选号后移除全部内部请求头 |
 | 请求终态 | 释放并发名额；成功的对话保留名额 5 分钟 |
 | 用量 | 识别结构化的 `usage_limit_reached`，锁定账号直到 Owner 重新启用 |
-| 管理路由 | Codex、Antigravity、Anthropic 三个命名空间的 capabilities、funding-layers、账号列表、并发快照、启用/禁用、出口同步；Codex 额度（CPA 被动观测）；“CPA 授权管理”页面三个 Provider 的额度 |
+| 管理路由 | Codex、Antigravity、Anthropic 三个命名空间的 capabilities、funding-layers、账号列表、并发快照、启用/禁用、出口同步；Codex 额度（CPA 被动观测）；“上游账号”页面三个 Provider 的额度 |
 
 `.gateway-account-state`、`.gateway-antigravity-identities`、`.gateway-anthropic-identities`
 沿用已删除的补丁镜像的文件名和格式，稳定账号 ID 的算法也相同，所以它写下的凭证卷无需
@@ -137,9 +137,9 @@ CPA 推导的会话身份包含调用方作用域。v8.1.17 的 Antigravity 推�
 | 用途 | 插件路由 | 来源 |
 |---|---|---|
 | Owner 额度查询、额度守卫、群组账号用量（Codex） | `upstream-accounts/quota` | 最新一次含 `x-codex-*` 的观测，映射为补丁镜像的 `account/rateLimits/read` 信封，并附 `observed_at` |
-| “CPA 授权管理”页面的 Codex 额度 | `gateway-management/codex/accounts/quota` | 同上，换算成每个限额主窗口的剩余比例 |
-| “CPA 授权管理”页面的 Antigravity 额度 | `gateway-management/antigravity/accounts/quota` | CPA 没有 Antigravity 的被动观测，返回 `{"status":"unavailable","quota":[]}` |
-| Claude 额度守卫与“CPA 授权管理”页面 | `gateway-management/anthropic/accounts/quota` | 最新一次观测的 `anthropic-ratelimit-unified-*` |
+| “上游账号”页面的 Codex 额度 | `gateway-management/codex/accounts/quota` | 同上，换算成每个限额主窗口的剩余比例 |
+| “上游账号”页面的 Antigravity 额度 | `gateway-management/antigravity/accounts/quota` | CPA 没有 Antigravity 的被动观测，返回 `{"status":"unavailable","quota":[]}` |
+| Claude 额度守卫与“上游账号”页面 | `gateway-management/anthropic/accounts/quota` | 最新一次观测的 `anthropic-ratelimit-unified-*` |
 
 Codex 信号的映射：
 
@@ -200,7 +200,7 @@ Gateway 用与 Owner 查询相同的非自动读数写入额度守卫，并要�
 
 ### 凭证操作
 
-“CPA 授权管理”页面的新增/重新授权、导入、刷新、删除都由 CPA 自己的管理接口完成，插件
+“上游账号”页面的新增/重新授权、导入、刷新、删除都由 CPA 自己的管理接口完成，插件
 只在之前固定出口、之后识别身份并绑定账号。Gateway 侧的契约与补丁镜像相同，页面不改。
 
 | 操作 | CPA 原生接口 | 插件做的事 |

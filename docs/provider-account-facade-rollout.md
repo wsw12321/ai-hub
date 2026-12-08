@@ -27,9 +27,9 @@
 
 保持维护页或仅允许一名 Owner 访问，按实际启用的 provider 逐项检查：
 
-- `GET /admin/cpa/api/codex/accounts`
-- `GET /admin/cpa/api/antigravity/accounts`
-- `GET /admin/cpa/api/anthropic/accounts`
+- `GET /admin/upstream-accounts`
+- `GET /admin/antigravity-accounts`
+- `GET /admin/anthropic-accounts`
 - 对一个已知账号读取 quota；只有在专用测试账号上才执行启停。
 
 上述请求必须使用 Owner 会话及近期身份验证。每个 provider 的 sidecar 能力探测必须

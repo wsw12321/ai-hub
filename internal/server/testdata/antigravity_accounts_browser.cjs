@@ -180,7 +180,6 @@ async function main() {
     await card().waitFor({state: "visible"});
 
     fs.mkdirSync(screenshots, {recursive: true});
-    await page.locator(".antigravity-login-help summary").click();
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.evaluate(() => { hide("notice"); });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, "desktop must not overflow horizontally");
@@ -188,7 +187,9 @@ async function main() {
     await page.setViewportSize({width: 390, height: 844});
     await page.locator(".upstream-history-filter").evaluate((node) => { node.open = false; });
     await card().locator(".upstream-account-details").evaluate((node) => { node.open = false; });
-    await page.locator(".antigravity-login-help").evaluate((node) => { node.open = false; });
+    // A phone loads the add section folded; this page was loaded wide.
+    await page.locator("#upstream-add-details").evaluate((node) => { node.open = false; });
+    await page.waitForTimeout(250); // let the folding chevrons finish turning
     await page.evaluate(() => window.scrollTo(0, 0));
     const summary = await card().locator(".upstream-account-summary").boundingBox();
     assert.ok(summary && summary.y + summary.height <= 844, "first account summary must be visible without scrolling");

@@ -186,7 +186,6 @@
           <a href="#upstream-accounts" data-view="upstream-accounts" class="owner-only hidden"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6h.1M7 17h.1m5-11h5m-5 11h5"/></svg>上游账号</a>
           <a href="#market" data-view="market" class="owner-only hidden"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9 5 4h14l2 5M3 9h18v11H3zM9 20v-6h6v6"/></svg>商城管理<span id="market-review-badge" class="nav-badge hidden"></span></a>
           <a href="#tenant-providers" data-view="tenant-providers" class="owner-only hidden"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M2 20v-2a6 6 0 0 1 12 0v2"/><rect x="14" y="10" width="8" height="4" rx="1"/><rect x="14" y="16" width="8" height="4" rx="1"/></svg>租户供应商</a>
-          <a href="/admin/cpa/" class="owner-only hidden"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 15a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2m2 3a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2"/></svg>CPA 授权管理</a>
           <a href="#model-access" data-view="model-access" class="owner-only hidden"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 3v6q0 6-8 10-8-4-8-10V6Zm-4 9 3 3 5-6"/></svg>模型权限</a>
           <a href="#user-upstream-access" data-view="user-upstream-access" class="owner-only hidden"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 8a5 5 0 1 1-3-4.6M9 8l10 10m-3-3 3-3m0 6 3-3"/></svg>账号权限</a>
           <a href="#model-identification" data-view="model-identification" class="owner-only hidden"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10h6m-3-3v6"/></svg>模型鉴别</a>
@@ -1644,6 +1643,30 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
               <a href="#antigravity-accounts" data-upstream-provider="antigravity">Antigravity</a>
               <a href="#anthropic-accounts" data-upstream-provider="anthropic">Claude 账号</a>
             </div>
+            <section id="upstream-credentials" class="upstream-credentials" aria-labelledby="upstream-add-title">
+              <details id="upstream-add-details" class="upstream-add-details" open>
+              <summary><h3 id="upstream-add-title">添加 Codex 账号</h3></summary>
+              <form id="upstream-add-form" class="upstream-add" autocomplete="off">
+                <p class="muted upstream-add-intro">授权登录或导入凭据；同一账号重新授权或重新导入会更新凭据，保留本站的权限、别名和调度设置。</p>
+                <div class="upstream-add-row">
+                  <label>新增凭据使用的出口<select name="egress_server_id" id="upstream-add-egress"></select></label>
+                  <div class="actions"><button type="button" id="upstream-oauth-start">授权登录</button><button type="button" id="upstream-import-open" class="secondary">导入凭据</button><button type="button" id="upstream-supplier-open" class="secondary hidden">添加 API Key 供应商</button></div>
+                </div>
+                <small class="muted">服务器端授权与凭据校验使用所选出口，成功后自动绑定；浏览器打开的授权页面使用你本地的网络。<a href="#egress-servers">管理出口服务器</a></small>
+                <p class="form-message hidden" role="alert"></p>
+              </form>
+              </details>
+              <section id="upstream-oauth" class="upstream-oauth hidden" aria-labelledby="upstream-oauth-title">
+                <h4 id="upstream-oauth-title">授权登录</h4>
+                <p id="upstream-oauth-status" class="muted" aria-live="polite"></p>
+                <p><a id="upstream-oauth-link" href="#" target="_blank" rel="noopener noreferrer">打开授权页面</a></p>
+                <form id="upstream-oauth-callback-form" autocomplete="off">
+                  <label>回调地址<input name="callback" type="url" spellcheck="false" placeholder="http://localhost:1455/auth/callback?code=…" required><small>授权完成后浏览器会跳到一个打不开的本地地址，把地址栏里的完整地址粘贴到这里。回调只能提交一次。</small></label>
+                  <div class="actions"><button type="submit">提交回调</button><button type="button" id="upstream-oauth-cancel" class="secondary">取消</button></div>
+                  <p class="form-message hidden" role="alert"></p>
+                </form>
+              </section>
+            </section>
             <div class="upstream-account-toolbar">
               <label>搜索账号<input id="upstream-account-search" type="search" placeholder="别名、名称或脱敏邮箱" autocomplete="off"></label>
               <label>账号状态<select id="upstream-account-status-filter"><option value="all">全部状态</option><option value="available">可用</option><option value="unavailable">不可用</option><option value="unknown">未知</option><option value="quota_limited">达到限额</option></select></label>
@@ -1699,7 +1722,7 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
           </section>
 
           <section class="view owner-only hidden" data-section="anthropic-accounts" aria-labelledby="anthropic-accounts-title">
-            <div class="section-head"><div><h2 id="anthropic-accounts-title">Claude 账号</h2><p>管理 Claude 订阅账号的调度、权限与用量。</p></div><a class="button secondary" href="/admin/cpa/">授权与凭据管理 ↗</a></div>
+            <div class="section-head"><div><h2 id="anthropic-accounts-title">Claude 账号</h2><p>添加 Claude 订阅账号，管理凭据、调度、权限与用量。</p></div></div>
             <div id="anthropic-account-manager-host"></div>
           </section>
 
@@ -1708,13 +1731,6 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
               <div><h2 id="antigravity-accounts-title">上游账号</h2></div>
             </div>
             <div id="antigravity-account-manager-host"></div>
-            <details class="panel antigravity-login-help">
-              <summary>添加或刷新 Antigravity 账号</summary>
-              <p>在服务器项目目录通过 SSH 执行以下命令，并按照提示完成 Google 授权。每个账号使用不同名称；再次使用同一名称可刷新该账号。完成后点击“应用筛选”同步账号。</p>
-              <pre><code>./scripts/antigravity-login.sh team-alpha
-./scripts/antigravity-login.sh team-beta</code></pre>
-              <p class="muted">不带账号名称运行 <code>./scripts/antigravity-login.sh</code> 仍会更新默认账号。登录凭据仅保存在服务器，网页不会显示。</p>
-            </details>
           </section>
         </div>
       </div>
@@ -1769,8 +1785,9 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
 
   <dialog id="provider-import-dialog" aria-labelledby="provider-import-title">
     <form id="provider-import-form" autocomplete="off">
-      <div class="dialog-heading"><h2 id="provider-import-title">导入凭据</h2><p>粘贴 JSON 凭据。只会提交其中的令牌；服务端用它刷新并确认账号身份。</p></div>
-      <label>凭据 JSON<textarea name="credentials" rows="8" spellcheck="false" required placeholder='{"refresh_token":"…"}'></textarea><small id="provider-import-help">Codex 需要 refresh_token；Claude 可直接粘贴含 claudeAiOauth 的凭据文件。</small></label>
+      <div class="dialog-heading"><h2 id="provider-import-title">导入凭据</h2><p>粘贴 JSON 凭据，或选择凭据文件。只会提交其中的令牌；服务端用它刷新并确认账号身份。</p></div>
+      <label>凭据 JSON<textarea name="credentials" rows="8" spellcheck="false" placeholder='{"refresh_token":"…"}'></textarea><small id="provider-import-help">Codex 需要 refresh_token；Claude 可直接粘贴含 claudeAiOauth 的凭据文件。</small></label>
+      <label>或选择凭据文件<input name="file" type="file" accept="application/json,.json"><small>文件只在本页读取一次，不会保存在浏览器里；选择文件后以文件内容为准。</small></label>
       <p class="form-message hidden" role="alert"></p>
       <div class="actions"><button type="submit">导入</button><button type="button" class="secondary" data-close>取消</button></div>
     </form>
@@ -1778,8 +1795,8 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\configure-openco
 
   <dialog id="provider-supplier-dialog" aria-labelledby="provider-supplier-title">
     <form id="provider-supplier-form" autocomplete="off">
-      <div class="dialog-heading"><h2 id="provider-supplier-title">添加 API Key 供应商</h2><p>填写兼容所选协议的 HTTPS Base URL 与 API Key。Key 加密保存，不会回显。</p></div>
-      <label>Base URL<input name="url" type="url" required maxlength="2048" spellcheck="false" placeholder="https://api.example.com/v1"></label>
+      <div class="dialog-heading"><h2 id="provider-supplier-title">添加 API Key 供应商</h2><p id="provider-supplier-intro">填写兼容所选协议的 HTTPS Base URL 与 API Key。Key 加密保存，不会回显。</p></div>
+      <label id="provider-supplier-url">Base URL<input name="url" type="url" required maxlength="2048" spellcheck="false" placeholder="https://api.example.com/v1"></label>
       <label>API Key<input name="api_key" type="password" required maxlength="4096" autocomplete="new-password"></label>
       <fieldset id="provider-supplier-models" class="hidden"><legend>供应商未提供模型列表，请选择它支持的模型</legend><div class="user-check-list" id="provider-supplier-model-list"></div></fieldset>
       <p class="form-message hidden" role="alert"></p>

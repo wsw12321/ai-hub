@@ -71,33 +71,11 @@ func TestBrandNameAndMainSloganAreConsistent(t *testing.T) {
 			t.Fatalf("OIDC callback is missing brand markup %s", required)
 		}
 	}
-	cpaIndex, err := cpaAssets.ReadFile("assets/cpa/index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cpaPanel, err := cpaAssets.ReadFile("assets/cpa/panel.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, required := range []string{
-		`<title>CPA 账号管理 · ` + testBrandName + `</title>`,
-		`<span><strong>` + testBrandName + `</strong><small>BAICHUAN GE</small></span>`,
-	} {
-		if !strings.Contains(string(cpaIndex), required) {
-			t.Fatalf("CPA panel page is missing brand markup %s", required)
-		}
-	}
-	for _, required := range []string{testBrandName + ` · 站点管理`, testBrandName + ` · 账号管理`} {
-		if !strings.Contains(string(cpaPanel), required) {
-			t.Fatalf("CPA panel bundle is missing %s", required)
-		}
-	}
-
 	// The previous brand and the relay-station wording are gone from every
 	// user-facing page.
 	for name, content := range map[string]string{
 		"dashboard HTML": html, "dashboard JavaScript": javascript, "OIDC callback": callback,
-		"OIDC callback JavaScript": string(oidcCallbackJS), "CPA panel page": string(cpaIndex), "CPA panel bundle": string(cpaPanel),
+		"OIDC callback JavaScript": string(oidcCallbackJS),
 	} {
 		for _, retired := range []string{"水源喵", "SHUIYUAN", "中转站", "AI RELAY"} {
 			if strings.Contains(content, retired) {

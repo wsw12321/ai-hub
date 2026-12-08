@@ -26,8 +26,6 @@ class RelayValidationTests(unittest.TestCase):
                         ignore=shutil.ignore_patterns("secrets"))
         (cls.root / "scripts").mkdir()
         shutil.copy2(ROOT / "scripts/validate-compose.sh", cls.root / "scripts")
-        shutil.copy2(ROOT / "scripts/validate-cpa-panel.sh", cls.root / "scripts")
-        shutil.copytree(ROOT / "internal/server/assets/cpa", cls.root / "internal/server/assets/cpa")
         shutil.copy2(ROOT / "docker-compose.yml", cls.root)
         config = (ROOT / "deploy/env.example").read_text()
         gid = os.getgid() or 1

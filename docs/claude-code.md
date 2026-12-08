@@ -4,7 +4,7 @@
 
 ## 管理员准备
 
-先部署数据库迁移、Gateway 和补丁后的 CPA，再在“CPA 授权管理”的“Claude 账号”页授权或导入。导入支持 CPA 的 `refresh_token` / `access_token` 字段，或 Claude Code 的 `claudeAiOauth.refreshToken` / `accessToken`。浏览器只提交必要令牌，不采用导入文件宣称的套餐、身份或额度。身份验证由 CPA 完成；组织不同视为不同账号。Claude 导入至少需要访问令牌或刷新令牌之一；存在刷新令牌时先刷新再验证身份。仅导入访问令牌的账号到期后不能自动刷新，需要重新授权或导入有效凭据。
+先部署数据库迁移、Gateway 和补丁后的 CPA，再在“上游账号 → Claude 账号”页授权或导入。导入支持 CPA 的 `refresh_token` / `access_token` 字段，或 Claude Code 的 `claudeAiOauth.refreshToken` / `accessToken`。浏览器只提交必要令牌，不采用导入文件宣称的套餐、身份或额度。身份验证由 CPA 完成；组织不同视为不同账号。Claude 导入至少需要访问令牌或刷新令牌之一；存在刷新令牌时先刷新再验证身份。仅导入访问令牌的账号到期后不能自动刷新，需要重新授权或导入有效凭据。
 
 在“上游账号 → Claude 账号”配置权重、并发和共享/专属权限。用户的 Claude 账号范围默认是“全部账号”；管理员可在“账号权限”选择指定账号，空名单表示全部禁用。账号范围仍受专属授权、模型权限、账号状态与并发限制约束。
 
@@ -14,7 +14,7 @@
 
 ## 授权
 
-Claude 账号在“CPA 授权管理”页面新增或重新授权：Owner 先选出口，CPA 经该出口完成 `claude.ai`
+Claude 账号在“上游账号 → Claude 账号”页新增或重新授权：Owner 先选出口，CPA 经该出口完成 `claude.ai`
 授权并把出口写进凭证。原来的 SSH 终端授权脚本（`claude-login.sh`、`oauth-login.sh claude`）只适用于
 已删除的源码补丁镜像，已随之删除；CPA 入口脚本拒绝命令行登录。
 
@@ -53,18 +53,17 @@ node internal/server/testdata/model_prices_ui_test.cjs
 node internal/server/testdata/user_upstream_access_ui_test.cjs
 node internal/server/testdata/overview_ui_test.cjs
 python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
-./scripts/validate-cpa-panel.sh
 PLAYWRIGHT_MODULE=/path/to/playwright PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/chrome \
   node internal/server/testdata/anthropic_accounts_browser.cjs
 PLAYWRIGHT_MODULE=/path/to/playwright PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/chrome \
-  node internal/server/testdata/cpa_admin_browser.cjs
+  node internal/server/testdata/upstream_credentials_browser.cjs
 ```
 
 以上浏览器验证完全拦截网络，使用合成账号；覆盖账号范围隔离、权重保存、未知与已观测额度、状态刷新后的快照保留、Claude 凭据字段提取、授权域名、移动端布局。配置测试覆盖认证冲突、未授权模型、原子合并、备份和不泄漏凭据。真实 OAuth、凭据刷新后重启、工具续轮、thinking、图片和账单归因仍需部署环境的账号验收。
 
 SSH 脚本回归沿用 CI 的 Python 测试发现入口，使用模拟 CPA 和终端验证授权、重新授权、URL 校验、超时、异常响应、互斥、终端恢复与凭据保护，并检查实际 Shell／`nc` 传输的 HTTP 分帧及响应限制。自动化测试不执行真实账号登录。真实 SSH 授权验收需要已部署 Anthropic 支持的服务器、可用订阅账号和用户浏览器配合；本次脚本交付未执行此项验收，不能以模拟测试结果替代。
 
-截图：[Claude 账号桌面](screenshots/anthropic-accounts-desktop.png)、[Claude 账号手机](screenshots/anthropic-accounts-mobile.png)、[配置指导桌面](screenshots/claude-guide-desktop.png)、[配置指导手机](screenshots/claude-guide-mobile.png)、[CPA 桌面](screenshots/cpa-anthropic-desktop.png)、[CPA 手机](screenshots/cpa-anthropic-mobile.png)。
+截图：[Claude 账号桌面](screenshots/anthropic-accounts-desktop.png)、[Claude 账号手机](screenshots/anthropic-accounts-mobile.png)、[配置指导桌面](screenshots/claude-guide-desktop.png)、[配置指导手机](screenshots/claude-guide-mobile.png)、[凭据管理桌面](screenshots/upstream-credentials-desktop.png)、[凭据管理手机](screenshots/upstream-credentials-mobile.png)。
 
 ## 标准 API 定价与目录升级
 

@@ -159,11 +159,11 @@ test("reauthentication consumes navigation metadata and returns to the original 
   assert.equal(ui.calls.length, 1, "successful return must not cancel its verification");
 });
 
-test("reauthentication started on the CPA panel returns to the panel", async () => {
+test("reauthentication started on an upstream account page returns to that page", async () => {
   const pending = deferred(); const ui = setup(callback, () => pending.promise);
-  ui.storage.set("cg_oidc_reauth_return", JSON.stringify({page: "cpa"}));
+  ui.storage.set("cg_oidc_reauth_return", JSON.stringify({section: "anthropic-accounts"}));
   pending.resolve({result: "reauthenticated"}); await settle();
-  assert.deepEqual(ui.navigation, ["/admin/cpa/?verified=water5"]);
+  assert.deepEqual(ui.navigation, ["/?verified=water5#anthropic-accounts"]);
   assert.equal(ui.storage.size, 0);
 });
 

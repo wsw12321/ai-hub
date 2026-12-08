@@ -1111,6 +1111,7 @@ function clearUpstreamAccountUIState() {
   upstreamAccountSyncHealthy = false;
   upstreamAccountListLoading = false;
   clearUpstreamQuotaTimers();
+  resetUpstreamCredentials();
   byId("upstream-account-list")?.replaceChildren(emptyState("登录后加载上游账号。"));
   byId("upstream-account-unattributed")?.replaceChildren();
   const form = byId("upstream-account-filter");
@@ -1257,6 +1258,7 @@ function selectUpstreamAccountProvider(section) {
   const accessDialog = byId("upstream-access-dialog");
   if (accessDialog.open) accessDialog.close();
   upstreamAccountProvider = provider;
+  resetUpstreamCredentials();
   if (!upstreamAccountUIState().range) {
     byId("upstream-account-filter").elements.range.value = "month";
     syncUpstreamAccountRange();
@@ -1497,6 +1499,7 @@ function handleUnauthorized() {
   setUpstreamAccountMessage("upstream-account-action-message");
   setUpstreamAccountMessage("upstream-account-refresh-message");
   clearUpstreamQuotaTimers();
+  resetUpstreamCredentials();
   state = null;
   overviewSummary = null;
   billingDetail = null;
@@ -3086,7 +3089,8 @@ function renderState(value) {
   all(".member-market").forEach((node) => node.classList.toggle("hidden", !marketplaceMember()));
   adoptPromotions(value.promotions);
   renderMarketReviewBadge();
-  if (!marketplaceMember()) stopProviderOAuth();
+  // A login survives a state refresh while its page stays open to this user.
+  if (providerOAuth && (providerOAuth.scope === "owner" ? !owner : !marketplaceMember())) stopProviderOAuth();
   if (!owner && byId("global-tab").getAttribute("aria-selected") === "true") showUsageTab("personal");
   renderCurrentIdentity();
   hide("auth");
@@ -10167,6 +10171,23 @@ function syncUpstreamAccountControls() {
     const quotaBadge = card.querySelector(".upstream-account-quota-status");
     const note = card.querySelector(".upstream-account-manage-note");
     if (!account || !button) continue;
+    // Credential writes need only a stable account ID and an idle card.
+    const credentialBlocked = !account.id || upstreamAccountListLoading || Boolean(upstreamAccountOperation) || loggingOut || state?.user?.role !== "owner";
+    const credentialPending = upstreamAccountOperation?.id === account.id ? upstreamAccountOperation.kind : "";
+    const refreshCredential = card.querySelector(".upstream-credential-refresh");
+    if (refreshCredential) {
+      refreshCredential.disabled = credentialBlocked;
+      refreshCredential.textContent = credentialPending === "refresh" ? "刷新中…" : "刷新凭据";
+      refreshCredential.setAttribute("aria-busy", String(credentialPending === "refresh"));
+    }
+    const deleteCredential = card.querySelector(".upstream-credential-delete");
+    if (deleteCredential) {
+      deleteCredential.disabled = credentialBlocked;
+      deleteCredential.textContent = credentialPending === "delete" ? "删除中…" : deleteCredential.dataset.confirm === "true" ? "确认删除" : "删除凭据";
+      deleteCredential.setAttribute("aria-busy", String(credentialPending === "delete"));
+    }
+    const rotateKey = card.querySelector(".upstream-supplier-rotate");
+    if (rotateKey) rotateKey.disabled = credentialBlocked || account.can_manage !== true;
     // The quota guard is Gateway-owned: it needs neither CPA nor a healthy sync.
     const guardStatus = upstreamQuotaGuardStatus(account);
     for (const guardBadge of card.querySelectorAll(".upstream-account-quota-guard-status")) {
@@ -10939,6 +10960,7 @@ async function loadEgressServers() {
   renderEgressServers(result);
   renderEgressAllowedDomains(result);
   for (const select of all(".upstream-egress-select, .provider-egress-select")) populateEgressSelect(select, select.value);
+  populateUpstreamAddEgress();
   syncUpstreamAccountControls();
   window.clearTimeout(egressPollTimer);
   if (location.hash === "#egress-servers") {
@@ -11823,6 +11845,14 @@ function providerAccountCard(account) {
     const quota = element("button", {type: "button", className: "secondary", text: "查看额度"});
     quota.addEventListener("click", () => runButton(quota, () => providerAccountQuota(account, card), "查询中…"));
     actions.append(refresh, quota, cpaErrorsButton(account, true));
+  } else if (myProviders?.member_suppliers) {
+    const rotate = element("button", {type: "button", className: "secondary", text: "更换 API Key"});
+    rotate.disabled = !account.can_manage;
+    rotate.addEventListener("click", () => {
+      try { openProviderSupplier("member", {provider: account.provider, id: account.id, label: upstreamAccountLabel(account)}); }
+      catch (error) { notice(friendlyError(error), "error"); }
+    });
+    actions.append(rotate);
   }
   const remove = element("button", {type: "button", className: "secondary danger", text: "删除"});
   remove.addEventListener("click", () => {
@@ -11903,9 +11933,44 @@ function providerAddChoice() {
   const form = byId("provider-add-form");
   const provider = form.elements.provider.value;
   if (!Object.hasOwn(providerNames, provider)) throw new Error("请选择协议。");
-  const egress = form.elements.egress_server_id.value;
+  // No choice sends no node: a new account uses the global egress and a
+  // reauthorized one keeps its binding.
+  const egress = form.elements.egress_server_id.value || undefined;
   return {provider, egress};
 }
+
+// Credential flows. A member's own providers and the Owner's platform accounts
+// reach the same handlers under different prefixes; only the page elements,
+// the identity check and the list reloaded afterwards differ.
+const credentialScopes = {
+  member: {
+    name: "member", prefix: "provider", base: "/admin/me/providers",
+    identity: () => providersIdentityCurrent(), choice: () => providerAddChoice(), reload: () => loadMyProviders(),
+    holds: () => true,
+  },
+  owner: {
+    name: "owner", prefix: "upstream", base: "/admin/cpa/api",
+    identity: () => upstreamCredentialsIdentityCurrent(), choice: () => upstreamAddChoice(),
+    reload: () => loadUpstreamAccounts(upstreamAccountQueryFromForm()),
+    // The Owner's login belongs to the provider page it was started on.
+    holds: (session) => session.provider === upstreamAccountProvider,
+  },
+};
+
+function credentialScope(name) {
+  return name === "owner" ? credentialScopes.owner : credentialScopes.member;
+}
+
+// A body names an egress only when one was chosen; "" asks for the global egress.
+function credentialEgressBody(egress) {
+  return egress === undefined ? {} : {egress_server_id: egress};
+}
+
+const providerImportHelp = {
+  codex: "Codex 需要 refresh_token，可选 access_token、id_token；可直接粘贴含 tokens 的 auth.json。",
+  anthropic: "Claude 至少需要 access_token 或 refresh_token，可直接粘贴含 claudeAiOauth 的凭据文件；只有访问令牌的账号到期后不能自动刷新，套餐无法验证时显示未知。",
+  antigravity: "Antigravity 需要 refresh_token，可选 access_token、id_token；导入时核对真实的 Google 身份、项目和 Gemini 额度。",
+};
 
 function validProviderAuthorizationURL(raw, provider) {
   try {
@@ -11932,54 +11997,62 @@ function providerCallbackFields(raw) {
   return {code, state: callbackState};
 }
 
+// One login runs at a time, on the member's or the Owner's page.
 function stopProviderOAuth() {
   if (providerOAuth) globalThis.window?.clearTimeout?.(providerOAuth.timer);
   providerOAuth = null;
-  const host = byId("provider-oauth");
-  if (host) hide(host);
-  const form = byId("provider-oauth-callback-form");
-  if (form) form.reset();
+  for (const scope of Object.values(credentialScopes)) {
+    const host = byId(`${scope.prefix}-oauth`);
+    if (host) hide(host);
+    const form = byId(`${scope.prefix}-oauth-callback-form`);
+    if (form) form.reset();
+  }
 }
 
-function providerOAuthStatus(message, kind = "muted") {
-  const target = byId("provider-oauth-status");
+function providerOAuthStatus(message, kind = "muted", scopeName = providerOAuth?.scope) {
+  const target = byId(`${credentialScope(scopeName).prefix}-oauth-status`);
   if (!target) return;
   target.textContent = message;
   target.dataset.kind = kind;
 }
 
-async function startProviderOAuth() {
-  const {provider, egress} = providerAddChoice();
-  const current = providersIdentityCurrent();
-  const body = egress ? {egress_server_id: egress} : {};
-  const oauth = await sensitiveAction(() => api(`/admin/me/providers/${encodeURIComponent(provider)}/oauth`, {method: "POST", body: JSON.stringify(body)}, current), current);
+async function startProviderOAuth(scopeName = "member") {
+  const scope = credentialScope(scopeName);
+  const {provider, egress} = scope.choice();
+  const current = scope.identity();
+  const oauth = await sensitiveAction(() => api(`${scope.base}/${encodeURIComponent(provider)}/oauth`, {
+    method: "POST", body: JSON.stringify(credentialEgressBody(egress)),
+  }, current), current);
   if (!current()) return;
   if (!oauth?.id || !validProviderAuthorizationURL(oauth.url, provider)) throw new Error("供应商授权地址无效。");
   stopProviderOAuth();
-  const session = {id: oauth.id, provider, expiresAt: Date.now() + Number(oauth.expires_in || 300) * 1000, timer: 0};
+  const session = {id: oauth.id, scope: scope.name, provider, expiresAt: Date.now() + Number(oauth.expires_in || 300) * 1000, timer: 0};
   providerOAuth = session;
-  byId("provider-oauth-link").href = oauth.url;
-  byId("provider-oauth-title").textContent = `授权登录 ${providerNames[provider]}`;
-  providerOAuthStatus("请在新窗口完成授权，然后把回调地址粘贴到下方。授权有效期 5 分钟。");
-  show("provider-oauth");
+  byId(`${scope.prefix}-oauth-link`).href = oauth.url;
+  byId(`${scope.prefix}-oauth-title`).textContent = `授权登录 ${providerNames[provider]}`;
+  providerOAuthStatus("请在新窗口完成授权，然后把回调地址粘贴到下方。授权有效期 5 分钟。", "muted", scope.name);
+  show(`${scope.prefix}-oauth`);
   globalThis.window?.open?.(oauth.url, "_blank", "noopener,noreferrer");
   scheduleProviderOAuthPoll(session);
 }
 
 function scheduleProviderOAuthPoll(session) {
   session.timer = globalThis.window?.setTimeout?.(() => pollProviderOAuth(session).catch((error) => {
-    if (providerOAuth === session) providerOAuthStatus(friendlyError(error), "error");
+    if (providerOAuth === session) providerOAuthStatus(friendlyError(error), "error", session.scope);
   }), 2000) || 0;
 }
 
 async function pollProviderOAuth(session) {
-  if (providerOAuth !== session || !marketplaceMember()) return;
+  const scope = credentialScope(session?.scope);
+  const identity = scope.identity();
+  if (providerOAuth !== session || !identity()) return;
   if (Date.now() > session.expiresAt) {
-    providerOAuthStatus("授权已过期，请重新开始。", "error");
+    providerOAuthStatus("授权已过期，请重新开始。", "error", session.scope);
     return;
   }
-  const current = () => providersIdentityCurrent()() && providerOAuth === session;
-  const result = await api(`/admin/me/providers/oauth/${encodeURIComponent(session.id)}/status`, undefined, current);
+  const current = () => identity() && providerOAuth === session && scope.holds(session);
+  if (!current()) return;
+  const result = await api(`${scope.base}/oauth/${encodeURIComponent(session.id)}/status`, undefined, current);
   if (!current()) return;
   if (result?.status === "wait") {
     scheduleProviderOAuthPoll(session);
@@ -11988,22 +12061,26 @@ async function pollProviderOAuth(session) {
   if (result?.status === "ok") {
     stopProviderOAuth();
     notice(providerCredentialMessage(result, false), "ok");
-    await loadMyProviders();
+    await scope.reload();
     return;
   }
-  providerOAuthStatus(providerRefusalMessages[result?.error] || "授权没有完成，请重新开始。", "error");
+  providerOAuthStatus(providerRefusalMessages[result?.error] || "授权没有完成，请重新开始。", "error", session.scope);
   session.done = true;
 }
 
 async function submitProviderCallback(event) {
+  const form = event.currentTarget;
   const session = providerOAuth;
   if (!session || session.done) throw new Error("请先开始授权登录。");
-  const fields = providerCallbackFields(event.currentTarget.elements.callback.value);
-  const current = () => providersIdentityCurrent()() && providerOAuth === session;
-  await sensitiveAction(() => api(`/admin/me/providers/oauth/${encodeURIComponent(session.id)}/callback`, {method: "POST", body: JSON.stringify(fields)}, current), current);
+  const scope = credentialScope(session.scope);
+  const fields = providerCallbackFields(form.elements.callback.value);
+  const identity = scope.identity();
+  const current = () => identity() && providerOAuth === session && scope.holds(session);
+  if (!current()) throw new Error("请先开始授权登录。");
+  await sensitiveAction(() => api(`${scope.base}/oauth/${encodeURIComponent(session.id)}/callback`, {method: "POST", body: JSON.stringify(fields)}, current), current);
   if (!current()) return;
-  event.currentTarget.reset();
-  providerOAuthStatus("已提交，正在确认账号…");
+  form.reset();
+  providerOAuthStatus("已提交，正在确认账号…", "muted", session.scope);
 }
 
 // Only the tokens leave the browser; a Claude credential file may nest them
@@ -12033,13 +12110,17 @@ function providerImportFields(raw, provider) {
   return result;
 }
 
-function openProviderImport() {
-  const {provider} = providerAddChoice();
-  if (provider === "antigravity") throw new Error("Antigravity 账号只能授权登录。");
+function openProviderImport(scopeName = "member") {
+  const scope = credentialScope(scopeName);
+  const {provider} = scope.choice();
+  // CPA learns a member's Antigravity address only during a login.
+  if (scope.name === "member" && provider === "antigravity") throw new Error("Antigravity 账号只能授权登录。");
   const form = byId("provider-import-form");
   form.reset();
   form.dataset.provider = provider;
+  form.dataset.scope = scope.name;
   byId("provider-import-title").textContent = `导入 ${providerNames[provider]} 凭据`;
+  byId("provider-import-help").textContent = providerImportHelp[provider] || "";
   openDialog("provider-import-dialog");
 }
 
@@ -12049,52 +12130,82 @@ function providerCredentialMessage(result, imported) {
   return imported ? "凭据已导入。" : "授权已完成。";
 }
 
+// A chosen file wins over pasted text. It is read once and never stored.
+async function providerImportText(form) {
+  const file = form.elements.file?.files?.[0];
+  if (file) {
+    if (file.size > 128 * 1024) throw new Error("凭据文件过大，最多 128 KiB。");
+    return file.text();
+  }
+  const raw = form.elements.credentials.value;
+  if (!String(raw || "").trim()) throw new Error("请粘贴凭据 JSON，或选择凭据文件。");
+  return raw;
+}
+
 async function submitProviderImport(event) {
   const form = event.currentTarget;
   const provider = form.dataset.provider;
-  const {egress} = providerAddChoice();
-  const payload = providerImportFields(form.elements.credentials.value, provider);
-  if (egress) payload.egress_server_id = egress;
-  const current = providersIdentityCurrent();
+  const scope = credentialScope(form.dataset.scope);
+  const {egress} = scope.choice();
+  const current = scope.identity();
+  const payload = {};
   let result;
   try {
-    result = await sensitiveAction(() => api(`/admin/me/providers/${encodeURIComponent(provider)}/credentials`, {method: "POST", body: JSON.stringify(payload)}, current), current);
+    Object.assign(payload, providerImportFields(await providerImportText(form), provider), credentialEgressBody(egress));
+    result = await sensitiveAction(() => api(`${scope.base}/${encodeURIComponent(provider)}/credentials`, {method: "POST", body: JSON.stringify(payload)}, current), current);
   } finally {
     for (const key of Object.keys(payload)) delete payload[key];
+    if (form.elements.file) form.elements.file.value = "";
   }
   if (!current()) return;
   form.reset();
   byId("provider-import-dialog").close();
   notice(providerCredentialMessage(result, true), "ok");
-  await loadMyProviders();
+  await scope.reload();
 }
 
-function openProviderSupplier() {
-  const {provider} = providerAddChoice();
+// Without target the dialog adds a supplier; with one it replaces that
+// supplier's key and keeps its address and egress.
+function openProviderSupplier(scopeName = "member", target = null) {
+  const scope = credentialScope(scopeName);
+  const provider = target ? target.provider : scope.choice().provider;
   const form = byId("provider-supplier-form");
   form.reset();
   form.dataset.provider = provider;
+  form.dataset.scope = scope.name;
+  form.dataset.accountId = target?.id || "";
   providerSupplierModels = null;
   hide("provider-supplier-models");
   byId("provider-supplier-model-list").replaceChildren();
-  byId("provider-supplier-title").textContent = `添加 ${providerNames[provider]} API Key 供应商`;
+  const url = form.elements?.url;
+  if (url) {
+    url.required = !target;
+    url.disabled = Boolean(target);
+  }
+  byId("provider-supplier-url")?.classList.toggle("hidden", Boolean(target));
+  byId("provider-supplier-title").textContent = target ? `更换 API Key：${target.label}` : `添加 ${providerNames[provider]} API Key 供应商`;
+  const intro = byId("provider-supplier-intro");
+  if (intro) intro.textContent = target ? "新 Key 验证通过后替换旧 Key，地址与出口不变。Key 加密保存，不会回显。" :
+    "填写兼容所选协议的 HTTPS Base URL 与 API Key。Key 加密保存，不会回显。";
   openDialog("provider-supplier-dialog");
 }
 
 async function submitProviderSupplier(event) {
   const form = event.currentTarget;
   const provider = form.dataset.provider;
-  const {egress} = providerAddChoice();
-  const payload = {url: form.elements.url.value.trim(), api_key: form.elements.api_key.value};
-  if (egress) payload.egress_server_id = egress;
+  const scope = credentialScope(form.dataset.scope);
+  const accountID = form.dataset.accountId || "";
+  const payload = {api_key: form.elements.api_key.value};
+  if (!accountID) Object.assign(payload, {url: form.elements.url.value.trim()}, credentialEgressBody(scope.choice().egress));
   if (providerSupplierModels) {
     payload.models = all("input:checked", byId("provider-supplier-model-list")).map((input) => input.value);
     if (!payload.models.length) throw new Error("请至少选择一个模型。");
   }
-  const current = providersIdentityCurrent();
+  const current = scope.identity();
+  const path = `${scope.base}/${encodeURIComponent(provider)}/suppliers${accountID ? `/${encodeURIComponent(accountID)}` : ""}`;
   let result;
   try {
-    result = await sensitiveAction(() => api(`/admin/me/providers/${encodeURIComponent(provider)}/suppliers`, {method: "POST", body: JSON.stringify(payload)}, current), current);
+    result = await sensitiveAction(() => api(path, {method: accountID ? "PUT" : "POST", body: JSON.stringify(payload)}, current), current);
   } finally {
     delete payload.api_key;
   }
@@ -12109,8 +12220,168 @@ async function submitProviderSupplier(event) {
   }
   form.reset();
   byId("provider-supplier-dialog").close();
-  notice("API Key 供应商已添加。", "ok");
-  await loadMyProviders();
+  notice(accountID ? "API Key 已更换。" : "API Key 供应商已添加。", "ok");
+  await scope.reload();
+}
+
+// The form a shared credential dialog was opened from decides whose identity
+// its submission needs.
+function credentialDialogIdentity(formID) {
+  return credentialScope(byId(formID)?.dataset.scope).identity();
+}
+
+// ---- Owner: platform account credentials ----------------------------------------
+
+const upstreamPreserveEgress = "__preserve__";
+let upstreamSuppliersEnabled = false;
+
+// A provider switch ends the Owner's credential requests of the previous tab.
+function upstreamCredentialsIdentityCurrent() {
+  const generation = identityGeneration;
+  const provider = upstreamAccountProvider;
+  return () => generation === identityGeneration && !loggingOut && state?.user?.role === "owner" && upstreamAccountProvider === provider;
+}
+
+function upstreamAddChoice() {
+  const value = byId("upstream-add-form").elements.egress_server_id.value;
+  return {provider: upstreamAccountProvider, egress: value === upstreamPreserveEgress ? undefined : value};
+}
+
+// Reauthorizing keeps an account's binding unless the Owner picks an egress.
+function populateUpstreamAddEgress(select = byId("upstream-add-egress")) {
+  if (!select) return;
+  const values = [upstreamPreserveEgress, "", ...egressServers.map((node) => node.id)];
+  const previous = select.dataset.populated === "true" ? select.value : upstreamPreserveEgress;
+  select.replaceChildren(element("option", {text: "保留已有绑定；新账号继承全局出口", attributes: {value: upstreamPreserveEgress}}),
+    element("option", {text: "继承全局出口", attributes: {value: ""}}),
+    ...egressServers.map((node) => element("option", {text: node.name, attributes: {value: node.id}})));
+  select.dataset.populated = "true";
+  select.value = values.includes(previous) ? previous : upstreamPreserveEgress;
+}
+
+function syncUpstreamCredentialForm(result = null) {
+  if (result) upstreamSuppliersEnabled = result.suppliers_enabled === true;
+  const title = byId("upstream-add-title");
+  if (title) title.textContent = `添加 ${providerNames[upstreamAccountProvider] || upstreamAccountProvider} 账号`;
+  byId("upstream-supplier-open")?.classList.toggle("hidden", !upstreamSuppliersEnabled);
+  populateUpstreamAddEgress();
+}
+
+// Ends the Owner's login and closes the credential dialogs opened for the
+// previous provider or identity.
+function resetUpstreamCredentials() {
+  if (providerOAuth?.scope === "owner") stopProviderOAuth();
+  for (const name of ["provider-import", "provider-supplier"]) {
+    const dialog = byId(`${name}-dialog`);
+    if (dialog?.open && byId(`${name}-form`)?.dataset.scope === "owner") dialog.close();
+  }
+  upstreamSuppliersEnabled = false;
+  const form = byId("upstream-add-form");
+  if (form) setLocalMessage(form);
+  // An egress picked for one provider must not carry over to the next.
+  const select = byId("upstream-add-egress");
+  if (select) select.dataset.populated = "false";
+  syncUpstreamCredentialForm();
+}
+
+function upstreamCredentialBlock(account) {
+  const supplier = account.credential_kind === "supplier";
+  const label = upstreamAccountLabel(account, account.display_name || account.email_masked || account.id || "该账号");
+  const actions = element("div", {className: "actions upstream-credential-actions"});
+  if (supplier) {
+    const rotate = element("button", {type: "button", className: "secondary upstream-supplier-rotate", text: "更换 API Key"});
+    rotate.addEventListener("click", () => {
+      if (rotate.disabled || upstreamAccountOperation || !upstreamAccounts.includes(account)) return;
+      try { openProviderSupplier("owner", {provider: upstreamAccountProvider, id: account.id, label}); }
+      catch (error) { setUpstreamAccountMessage("upstream-account-action-message", friendlyError(error)); }
+    });
+    actions.append(rotate);
+  } else {
+    const refresh = element("button", {type: "button", className: "secondary upstream-credential-refresh", text: "刷新凭据"});
+    refresh.addEventListener("click", () => refreshUpstreamCredential(account));
+    actions.append(refresh);
+  }
+  const remove = element("button", {type: "button", className: "secondary danger upstream-credential-delete", text: "删除凭据"});
+  const cancel = element("button", {type: "button", className: "secondary upstream-credential-delete-cancel hidden", text: "取消"});
+  const confirm = element("p", {className: "upstream-credential-delete-note hidden", attributes: {role: "note"}, text: supplier ?
+    `将删除 ${label} 及其加密保存的 API Key；历史账单与账号权限记录保留。` :
+    `将先停用 ${label}，等待进行中的请求结束后再删除凭据；历史账单与账号权限记录保留。`});
+  const resetConfirm = () => {
+    remove.dataset.confirm = "";
+    remove.textContent = "删除凭据";
+    hide(cancel);
+    hide(confirm);
+  };
+  remove.addEventListener("click", () => {
+    if (remove.disabled) return;
+    if (remove.dataset.confirm !== "true") {
+      remove.dataset.confirm = "true";
+      remove.textContent = "确认删除";
+      show(cancel);
+      show(confirm);
+      return;
+    }
+    deleteUpstreamCredential(account).finally(() => { if (remove.isConnected) resetConfirm(); });
+  });
+  cancel.addEventListener("click", resetConfirm);
+  actions.append(remove, cancel);
+  return element("div", {className: "upstream-credentials-row"}, actions, confirm);
+}
+
+// Credential writes hold the card's operation lock: they need a recent
+// verification, then reload the list the operation changed.
+async function runUpstreamCredentialOperation(account, kind, request, success, failure) {
+  if (upstreamAccountOperation || upstreamAccountListLoading || loggingOut || state?.user?.role !== "owner" ||
+      !account.id || !upstreamAccounts.includes(account)) return;
+  const operation = {id: account.id, kind};
+  const identity = upstreamCredentialsIdentityCurrent();
+  const current = () => identity() && upstreamAccountOperation === operation;
+  upstreamAccountOperation = operation;
+  upstreamAccountRequestSequence++;
+  setUpstreamAccountMessage("upstream-account-action-message");
+  setUpstreamAccountMessage("upstream-account-refresh-message");
+  syncUpstreamAccountControls();
+  let confirmed = false;
+  try {
+    await sensitiveAction(() => request(current), current);
+    if (!current()) return;
+    confirmed = true;
+    setUpstreamAccountMessage("upstream-account-action-message", success, "ok");
+    announce(success);
+    await loadUpstreamAccounts(upstreamAccountQueryFromForm(), {afterOperation: true});
+  } catch (error) {
+    if (!current()) return;
+    if (confirmed) {
+      setUpstreamAccountMessage("upstream-account-refresh-message", `操作已成功，但列表与统计刷新失败：${friendlyError(error)} 请重新应用筛选刷新。`);
+    } else {
+      setUpstreamAccountMessage("upstream-account-action-message", `${failure}：${friendlyError(error)}`);
+    }
+  } finally {
+    if (upstreamAccountOperation === operation) {
+      upstreamAccountOperation = null;
+      syncUpstreamAccountControls();
+    }
+  }
+}
+
+function upstreamCredentialPath(provider, account, action = "") {
+  return `/admin/cpa/api/${encodeURIComponent(provider)}/accounts/${encodeURIComponent(account.id)}${action ? `/${action}` : ""}`;
+}
+
+function refreshUpstreamCredential(account) {
+  const provider = upstreamAccountProvider;
+  const label = upstreamAccountLabel(account, account.display_name || account.email_masked || "该账号");
+  return runUpstreamCredentialOperation(account, "refresh",
+    (current) => api(upstreamCredentialPath(provider, account, "refresh"), {method: "POST", body: "{}"}, current),
+    `${label} 的凭据已刷新。`, "凭据刷新未完成");
+}
+
+function deleteUpstreamCredential(account) {
+  const provider = upstreamAccountProvider;
+  const label = upstreamAccountLabel(account, account.display_name || account.email_masked || "该账号");
+  return runUpstreamCredentialOperation(account, "delete",
+    (current) => api(upstreamCredentialPath(provider, account), {method: "DELETE", body: "{}"}, current),
+    `${label} 的凭据已删除；历史账单与账号权限记录保留。`, "凭据删除未完成");
 }
 
 // ---- Owner: tenant providers ---------------------------------------------------
@@ -12647,6 +12918,7 @@ function upstreamAccountCard(account) {
     element("div", {className: "upstream-account-full-status"}, ...(guarded ? [upstreamQuotaGuardBadge(account)] : []), ...(supplier ? [badges[1]] : badges.slice(0, 3))),
     ...(account.display_name ? [element("p", {className: "upstream-account-name", text: `账号名称：${account.display_name}`})] : []),
     element("p", {className: "muted", text: supplier ? `API Key 供应商${account.supplier_models?.length ? ` · ${account.supplier_models.join("、")}` : ""}` : `${String(account.plan || "套餐未知")} · 最后同步 ${formatDateTime(account.last_synced_at, "从未同步")}`}),
+    ...(account.id ? [element("p", {className: "muted upstream-account-id"}, element("span", {text: "账号 ID："}), element("code", {text: account.id}))] : []),
     cpaErrorsButton(account),
     upstreamAliasBlock(account),
     element("div", {className: "upstream-concurrency", attributes: {"aria-live": "polite"}},
@@ -12690,6 +12962,7 @@ function upstreamAccountCard(account) {
     element("p", {className: "upstream-account-manage-note hidden muted"}),
     element("p", {className: "upstream-summary-allocation-state hidden"}),
     element("small", {className: "upstream-status-impact", text: "禁用后停止分配新请求，已开始的请求继续执行。"}),
+    ...(account.id ? [upstreamCredentialBlock(account)] : []),
     details,
   );
 }
@@ -12730,7 +13003,7 @@ function renderUpstreamAccounts(result, query) {
   const container = byId("upstream-account-list");
   container.setAttribute("aria-busy", "false");
   if (cards.length) container.replaceChildren(...cards);
-  else container.replaceChildren(emptyState(upstreamAccountLanguage("尚未同步任何上游账号。请通过 SSH 设备登录脚本添加账号。", "尚未同步任何 Antigravity 账号。请展开添加账号说明，通过 SSH 登录脚本添加后刷新。", "尚未添加 Claude 账号。请在 CPA 账号管理中授权或导入，再刷新列表。")));
+  else container.replaceChildren(emptyState(`尚未添加 ${providerNames[upstreamAccountProvider] || ""} 账号。使用上方的“授权登录”或“导入凭据”添加，完成后列表自动刷新。`));
   const unattributed = byId("upstream-account-unattributed");
   if (unattributed) {
     unattributed.replaceChildren(...(result?.unattributed && typeof result.unattributed === "object" ? [unattributedAccountCard(result.unattributed)] : []));
@@ -12747,6 +13020,7 @@ function renderUpstreamAccounts(result, query) {
     `近 24 小时：${formatDateTime(result.allocation_from)} 至 ${formatDateTime(result.allocation_until)} · ` : "";
   byId("upstream-allocation-period").textContent = `${allocationWindow}独立于历史统计筛选；费用占比以所有已归因账号费用为分母。`;
   renderUpstreamQuotaGuardSettings(result?.quota_guard_safety_percent);
+  syncUpstreamCredentialForm(result);
   syncUpstreamAccountControls();
   renderUpstreamConcurrency();
   filterUpstreamAccountCards();
@@ -14529,18 +14803,35 @@ function bindUI() {
   byId("egress-domains-input")?.addEventListener("input", () => { egressDomainsDirty = true; syncEgressDomainsCount(); });
   bindAsync("providers-refresh", "click", () => loadMyProviders(), "刷新中…", providersIdentityCurrent);
   byId("provider-add-provider").addEventListener("change", () => { if (myProviders) renderMyProviders(); });
-  bindAsync("provider-oauth-start", "click", startProviderOAuth, "正在开始…", providersIdentityCurrent);
+  bindAsync("provider-oauth-start", "click", () => startProviderOAuth("member"), "正在开始…", providersIdentityCurrent);
   byId("provider-oauth-cancel").addEventListener("click", stopProviderOAuth);
   bindAsync("provider-oauth-callback-form", "submit", submitProviderCallback, "提交中…", providersIdentityCurrent);
   byId("provider-import-open").addEventListener("click", () => {
-    try { openProviderImport(); } catch (error) { setLocalMessage(byId("provider-add-form"), friendlyError(error)); }
+    try { openProviderImport("member"); } catch (error) { setLocalMessage(byId("provider-add-form"), friendlyError(error)); }
   });
-  bindAsync("provider-import-form", "submit", submitProviderImport, "导入中…", providersIdentityCurrent);
   byId("provider-supplier-open").addEventListener("click", () => {
-    try { openProviderSupplier(); } catch (error) { setLocalMessage(byId("provider-add-form"), friendlyError(error)); }
+    try { openProviderSupplier("member"); } catch (error) { setLocalMessage(byId("provider-add-form"), friendlyError(error)); }
   });
-  bindAsync("provider-supplier-form", "submit", submitProviderSupplier, "验证中…", providersIdentityCurrent);
-  byId("provider-import-dialog").addEventListener("close", () => { byId("provider-import-form").elements.credentials.value = ""; });
+  // The Owner adds platform accounts on the upstream account pages with the same flows.
+  // On a phone the add section starts folded so the accounts come first.
+  const addDetails = byId("upstream-add-details");
+  if (addDetails && globalThis.window?.matchMedia?.("(max-width: 760px)")?.matches) addDetails.open = false;
+  bindAsync("upstream-oauth-start", "click", () => startProviderOAuth("owner"), "正在开始…", upstreamCredentialsIdentityCurrent);
+  byId("upstream-oauth-cancel")?.addEventListener("click", stopProviderOAuth);
+  bindAsync("upstream-oauth-callback-form", "submit", submitProviderCallback, "提交中…", upstreamCredentialsIdentityCurrent);
+  byId("upstream-import-open")?.addEventListener("click", () => {
+    try { openProviderImport("owner"); } catch (error) { setLocalMessage(byId("upstream-add-form"), friendlyError(error)); }
+  });
+  byId("upstream-supplier-open")?.addEventListener("click", () => {
+    try { openProviderSupplier("owner"); } catch (error) { setLocalMessage(byId("upstream-add-form"), friendlyError(error)); }
+  });
+  bindAsync("provider-import-form", "submit", submitProviderImport, "导入中…", () => credentialDialogIdentity("provider-import-form"));
+  bindAsync("provider-supplier-form", "submit", submitProviderSupplier, "验证中…", () => credentialDialogIdentity("provider-supplier-form"));
+  byId("provider-import-dialog").addEventListener("close", () => {
+    const form = byId("provider-import-form");
+    form.elements.credentials.value = "";
+    if (form.elements.file) form.elements.file.value = "";
+  });
   byId("provider-supplier-dialog").addEventListener("close", () => { byId("provider-supplier-form").elements.api_key.value = ""; });
   byId("cpa-errors-dialog").addEventListener("close", () => {
     if (!byId("cpa-errors-dialog").open) resetCPAErrors();

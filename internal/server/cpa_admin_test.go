@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/wsw/codex-gateway/internal/config"
-	"github.com/wsw/codex-gateway/internal/httpx"
 	gatewayproxy "github.com/wsw/codex-gateway/internal/proxy"
 	"github.com/wsw/codex-gateway/internal/store"
 )
@@ -22,7 +21,7 @@ import (
 func TestCPAManagementRoutesRequireOwnerSessionAndOrigin(t *testing.T) {
 	s := &Server{config: config.Config{RPOrigins: []string{"https://gateway.example"}}, mux: http.NewServeMux()}
 	s.routes()
-	for _, path := range []string{"/admin/cpa/", "/admin/cpa/assets/panel.js", "/admin/cpa/api/codex/accounts", "/admin/cpa/api/oauth/abc/status", "/admin/cpa/api/config.yaml", "/admin/cpa/api/api-call", "/admin/cpa/api/auth-files/download"} {
+	for _, path := range []string{"/admin/cpa/", "/admin/cpa/assets/panel.js", "/admin/cpa/api/codex/accounts", "/admin/cpa/api/codex/concurrency", "/admin/cpa/api/oauth/abc/status", "/admin/cpa/api/config.yaml", "/admin/cpa/api/api-call", "/admin/cpa/api/auth-files/download"} {
 		w := httptest.NewRecorder()
 		s.mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
 		if w.Code != http.StatusUnauthorized {
@@ -32,7 +31,7 @@ func TestCPAManagementRoutesRequireOwnerSessionAndOrigin(t *testing.T) {
 	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
 		path := "/admin/cpa/api/codex/credentials"
 		if method == http.MethodPut {
-			path = "/admin/cpa/api/codex/accounts/0123456789abcdef/status"
+			path = "/admin/cpa/api/codex/suppliers/0123456789abcdef"
 		}
 		if method == http.MethodDelete {
 			path = "/admin/cpa/api/codex/accounts/0123456789abcdef"
@@ -270,36 +269,27 @@ func TestCPAManagementClientPinsRouteKeyAndDoesNotFollowRedirect(t *testing.T) {
 	}
 }
 
-func TestCPAManagementAssetsPreserveCSPAndRestrictedSurface(t *testing.T) {
-	s := &Server{}
+func TestFormerCPAPanelLeadsToUpstreamAccounts(t *testing.T) {
+	s := &Server{config: config.Config{RPOrigins: []string{"https://gateway.example"}}, mux: http.NewServeMux()}
+	s.routes()
+	// The panel's page redirects; its assets and the account list, concurrency
+	// and status routes only it used are gone, so they fall to the 404 allowlist.
+	if _, pattern := s.mux.Handler(httptest.NewRequest(http.MethodGet, "/admin/cpa/", nil)); pattern != "GET /admin/cpa/{$}" {
+		t.Fatalf("former panel route pattern=%q", pattern)
+	}
 	w := httptest.NewRecorder()
-	httpx.SecurityHeaders(http.HandlerFunc(s.cpaPage)).ServeHTTP(w, httptest.NewRequest("GET", "/admin/cpa/", nil))
-	if w.Code != 200 || !strings.Contains(w.Header().Get("Content-Security-Policy"), "script-src 'self'") {
-		t.Fatal("page or CSP unavailable")
+	s.cpaPanelMoved(w, httptest.NewRequest(http.MethodGet, "/admin/cpa/", nil))
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/#upstream-accounts" {
+		t.Fatalf("former panel status=%d location=%q", w.Code, w.Header().Get("Location"))
 	}
-	if strings.Contains(w.Body.String(), "<script>") || strings.Contains(w.Body.String(), "<style>") {
-		t.Fatal("inline executable assets violate CSP")
-	}
-	for _, name := range []string{"panel.js", "panel.css"} {
-		if data, err := cpaAssets.ReadFile("assets/cpa/" + name); err != nil || len(data) == 0 {
-			t.Fatalf("missing built asset %s", name)
+	for _, request := range []struct{ method, path string }{
+		{http.MethodGet, "/admin/cpa/assets/panel.js"},
+		{http.MethodGet, "/admin/cpa/api/codex/accounts"},
+		{http.MethodGet, "/admin/cpa/api/codex/concurrency"},
+		{http.MethodPut, "/admin/cpa/api/codex/accounts/0123456789abcdef/status"},
+	} {
+		if _, pattern := s.mux.Handler(httptest.NewRequest(request.method, request.path, nil)); pattern != request.method+" /admin/cpa/" {
+			t.Errorf("%s %s pattern=%q", request.method, request.path, pattern)
 		}
-	}
-	data, _ := cpaAssets.ReadFile("assets/cpa/panel.js")
-	for _, forbidden := range []string{"localStorage", "/v0/management", "/v8/management", "config.yaml", "auth-files/download", "api-call", "managementKey"} {
-		if strings.Contains(string(data), forbidden) {
-			t.Errorf("forbidden panel capability %s", forbidden)
-		}
-	}
-	// A credential operation refused for want of a recent verification opens
-	// the panel's own verification and repeats the request.
-	for _, required := range []string{"recent_identity_verification_required", "/auth/reauth/begin", "/auth/reauth/finish", "/auth/password/reauth", "/auth/oidc/reauth/begin", "再次验证身份"} {
-		if !strings.Contains(string(data), required) {
-			t.Errorf("panel bundle is missing verification step %s", required)
-		}
-	}
-	// The only browser storage is the SSO return marker; never credentials or operations.
-	if strings.Count(string(data), "sessionStorage") != 1 || !strings.Contains(string(data), `cg_oidc_reauth_return`) {
-		t.Error("panel storage must be limited to the SSO return marker")
 	}
 }

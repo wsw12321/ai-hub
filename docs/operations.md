@@ -446,7 +446,7 @@ version 或完整 40 位 Git SHA，`GATEWAY_REVISION` 设为完整 SHA，
 ```
 
 首次部署保持 `ANTIGRAVITY_MODEL_ROUTES_JSON={}`（全部五个已审 Antigravity 模型）；上游账号
-在服务启动后按第 5 节在“CPA 授权管理”页面添加。
+在服务启动后按第 5 节在“上游账号”页面添加。
 
 `scripts/compose.sh` 会先清除宿主环境中与两个 env 文件同名的变量，再依次读取
 `.env` 和 `deploy/images.lock.env`，并固定 Compose project 名。这样既不会遗漏
@@ -476,12 +476,12 @@ Compose 不应增加任何监听。除固定管理 IP 可访问的 SSH 外，公
 
 ## 5. 上游账号授权
 
-Codex、Claude 与 Antigravity 账号都在 Dashboard 的“CPA 授权管理”页面（`/admin/cpa/`，
+Codex、Claude 与 Antigravity 账号都在 Dashboard 的“上游账号”页面（各自的标签页，
 仅 Owner，需近期身份验证）新增、导入、重新授权、刷新和删除。授权由 CPA 自己的管理接口
 完成：Owner 先为账号选择出口（未选时使用全局出口），CPA 经该出口完成授权并把出口写进凭证；
 插件随后从 CPA 保存的字段识别账号身份并登记出口。任何一步失败，账号都不会带着别的出口
 运行。细节见[兼容层升级规程](compatibility-upgrades.md#凭证操作)和
-[CPA 授权管理](cpa-management.md)。
+[上游账号授权与凭据维护](cpa-management.md)。
 
 CPA 入口脚本拒绝命令行登录。原来的 `codex-device-login.sh`、`oauth-login.sh`、
 `claude-login.sh`、`antigravity-login.sh` 与 `smoke-sidecar.sh` 只适用于已删除的源码补丁
@@ -497,7 +497,7 @@ CPA 入口脚本拒绝命令行登录。原来的 `codex-device-login.sh`、`oau
 `0600` 的 OAuth 状态都会让 CPA 拒绝启动。严禁手动启动第二个挂载同一 `codex_oauth` 卷的
 容器；入口脚本持有卷内的 `.gateway-refresh.lock`，第二个实例会拒绝启动。
 
-OAuth 卷不属于备份。灾备恢复、卷损坏或 refresh token 失效后，在“CPA 授权管理”页面逐个
+OAuth 卷不属于备份。灾备恢复、卷损坏或 refresh token 失效后，在“上游账号”页面逐个
 重新授权，不要从旧快照复制 token。
 
 ## 6. Owner 初始化和日常身份运维
@@ -1425,7 +1425,7 @@ Gateway 命令（包括 `gateway migrate`）运行前执行新版 `bootstrap-sec
    请求明细中的上游账号归因和扣费层、禁用与重新启用、账号独立出口、出口失败不回退、额度
    观测、授权与导入、模型鉴定。
 
-凭证只能在“CPA 授权管理”页面新增、导入、刷新和删除。入口脚本拒绝命令行登录：CPA 在这里
+凭证只能在“上游账号”页面新增、导入、刷新和删除。入口脚本拒绝命令行登录：CPA 在这里
 没有自己的出口，命令行登录也会绕过出口登记。原来的命令行登录脚本和 `smoke-sidecar.sh`
 随补丁镜像一起删除。
 
@@ -1678,7 +1678,7 @@ hostname，也不能让两端的 Sidecar 同时使用同一组账号凭据。
      '
    ```
 
-6. 不恢复旧 OAuth volume。新服务器的服务启动后（第 7 步），在“CPA 授权管理”页面逐个
+6. 不恢复旧 OAuth volume。新服务器的服务启动后（第 7 步），在“上游账号”页面逐个
    重新授权账号，再做模型列表和最小 Responses 冒烟；旧服务器的 Sidecar 必须继续停止。
 7. 先启动除 Tunnel 外的服务并确认全部 healthy、数据库 migration ledger 和
    管理数据正确；按第 8 节在新机重新安装备份 wrapper 及 cron 或 systemd timer，

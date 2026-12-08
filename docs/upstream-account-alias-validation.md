@@ -1,5 +1,9 @@
 # 上游账号别名验证
 
+> 2026-12-08 更新：独立的 CPA 授权管理面板（`/admin/cpa/`）已删除，凭据操作并入“上游账号”页面，
+> 再次验证改用控制台自身的验证窗口。下文提到的面板源码、Bun 测试、浏览器脚本和截图随之删除，
+> 现行行为见[上游账号授权与凭据维护](cpa-management.md)和[验证记录](upstream-credentials-validation.md)。
+
 Owner 可为 Codex、Antigravity、Claude 上游账号设置别名，便于区分账号。选择账号时
 别名与原来显示的内容一起出现，格式为“别名（原名称或脱敏邮箱）”。未设置别名时
 所有显示与之前一致。
@@ -137,8 +141,7 @@ PLAYWRIGHT_MODULE=/path/to/playwright node internal/server/testdata/cpa_admin_br
   ID 的顺序取标题，其余作为副文字。
 - `cpa_admin_browser.cjs`：Antigravity 账号标题为别名“Gemini 主力”，副行为
   “Gemini 团队账号 · te***@example.test · 账号 ID”；Claude 账号无别名时标题为
-  CPA 名称；删除确认写明账号名称。截图已更新：
-  [桌面](screenshots/cpa-admin-desktop.png) / [手机](screenshots/cpa-admin-mobile.png)。
+  CPA 名称；删除确认写明账号名称。当时的面板截图已随面板删除。
 - `usage_dto_test.go`：Owner 明细返回别名、CPA 名称、脱敏邮箱，未归因请求三者为
   `null`；个人明细不含任何账号字段或别名；CSV 不变；CPA 补全只填 CPA 名称和邮箱，
   保留数据库中的别名。
