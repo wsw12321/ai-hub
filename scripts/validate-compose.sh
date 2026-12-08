@@ -39,7 +39,6 @@ fail() {
 command -v jq >/dev/null 2>&1 || {
     fail 'jq is required'
 }
-"$root/scripts/validate-cpa-panel.sh"
 test -r "$lock" || {
     fail 'run scripts/lock-images.sh first'
 }

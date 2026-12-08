@@ -134,9 +134,8 @@ oidcRegisterForm.addEventListener("submit", (event) => { event.preventDefault();
     try {
       const saved = JSON.parse(sessionStorage.getItem("cg_oidc_reauth_return") || "null");
       sessionStorage.removeItem("cg_oidc_reauth_return");
-      // Only fixed same-site destinations: a dashboard section or the CPA panel.
-      if (saved?.page === "cpa") target = "/admin/cpa/?verified=water5";
-      else if (/^[a-z][a-z-]{0,40}$/.test(saved?.section || "")) target = `/?verified=water5#${saved.section}`;
+      // Only fixed same-site destinations: a dashboard section.
+      if (/^[a-z][a-z-]{0,40}$/.test(saved?.section || "")) target = `/?verified=water5#${saved.section}`;
     } catch (_) { /* Return to account security if storage is unavailable. */ }
     location.replace(target);
     return;

@@ -1,5 +1,9 @@
 # 身份验证范围：仅 Owner 需要近期验证
 
+> 2026-12-08 更新：独立的 CPA 授权管理面板（`/admin/cpa/`）已删除，凭据操作并入“上游账号”页面，
+> 再次验证改用控制台自身的验证窗口。下文提到的面板源码、Bun 测试、浏览器脚本和截图随之删除，
+> 现行行为见[上游账号授权与凭据维护](cpa-management.md)和[验证记录](upstream-credentials-validation.md)。
+
 敏感写操作（API Key 创建、查看、启停和删除，个人资料改名，SSO 绑定与解绑，添加登录方式，设备与浏览器授权，供应商、出口、套餐、购买和续费等）原先对所有用户都要求五分钟内再次验证身份。现在只有 Owner 仍需要：成员（普通用户）只要会话有效即可完成这些操作，不再弹出验证窗口。Owner 的所有写操作行为不变。
 
 ## 行为
@@ -21,4 +25,4 @@
 - `cd deploy/cpa-panel && bun test`（Bun 1.3.14）覆盖拒绝后验证并只重做一次、取消不重做、并发共用一次验证、其他错误码与读取请求不触发、第二次拒绝直接报错，以及 base64url 往返。
 - `PLAYWRIGHT_MODULE=… node internal/server/testdata/cpa_reauth_browser.cjs` 在 CSP `script-src 'self'` 下操作真实页面：SSO 返回标记被读取并从地址栏移除；取消验证不重做操作；写操作被拒绝后弹窗，密码错误显示提示，正确密码后自动重做同一请求（请求体相同），页面和会话存储中不留下密码。
 
-[CPA 验证窗口（桌面）](screenshots/cpa-reauth-desktop.png) · [CPA 验证窗口（手机）](screenshots/cpa-reauth-mobile.png)
+CPA 验证窗口的截图已随面板删除；控制台验证窗口见 [upstream-credentials-reauth-desktop.png](screenshots/upstream-credentials-reauth-desktop.png)。

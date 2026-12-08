@@ -565,9 +565,9 @@ CI 检查通过后发布三个应用镜像，服务器按提交和 digest 拉取
 部署运行**插件模式**：未修改的 CLIProxyAPI，Gateway 需要的账号分配、身份隔离、
 账号控制和账号独立出口由 `deploy/codex-compat/plugin/` 中的插件实现，源码改动只剩一个
 139 行的残余补丁（插件未选号时拒绝请求），CPA 升级不再需要重基大补丁。上游请求全部由
-CPA 生成，插件不自行构造供应商请求：额度取自 CPA 对真实请求响应的被动观测，“CPA 授权
-管理”页面的凭证操作经 CPA 原生管理接口完成，模型鉴定的探针也是由 CPA 生成的普通请求，
-账号出口失败时不会改走全局出口或直连。凭证只在“CPA 授权管理”页面维护。源码补丁镜像、
+CPA 生成，插件不自行构造供应商请求：额度取自 CPA 对真实请求响应的被动观测，“上游账号”
+页面的凭证操作经 CPA 原生管理接口完成，模型鉴定的探针也是由 CPA 生成的普通请求，
+账号出口失败时不会改走全局出口或直连。凭证只在“上游账号”页面维护。源码补丁镜像、
 旧 Antigravity 桥接和命令行登录脚本已删除（[路线图第 8 步](docs/cpa-plugin-roadmap.md#8-改为默认并清理)），
 升级与回退见[运维手册](docs/operations.md#cpa-插件镜像的升级与回退)。说明见
 [兼容层升级规程](docs/compatibility-upgrades.md)，
@@ -617,8 +617,8 @@ Codex 与 Claude 账号卡片直接以线形图显示网关最近读到的 5 小
 [运维文档](docs/operations.md) 和 [验证记录](docs/upstream-account-control-validation.md)。
 每个账号还可在“账号详情与设置”中填写最多 40 字的别名（不能含 `@`，留空即清除）。
 别名由 Gateway 保存，账号同步不会覆盖；卡片标题、搜索以及账号权限、群组账号池、
-模型鉴定等选择列表显示为“别名（原名称或脱敏邮箱）”。CPA 授权管理的账号卡片，以及
-使用统计、请求监控里每条请求的账号列，也依次优先显示别名、CPA 名称，再显示脱敏邮箱，见
+模型鉴定等选择列表显示为“别名（原名称或脱敏邮箱）”。使用统计、请求监控里每条请求的
+账号列，也依次优先显示别名、CPA 名称，再显示脱敏邮箱，见
 [别名验证记录](docs/upstream-account-alias-validation.md)。
 Codex 与 Claude 账号另有 Gateway 自有的“剩余用量保险额度”：全局比例默认 5%，
 可设 0–50。5 小时或周额度剩余不超过该比例时，卡片最前面的状态变为“达到限额”，
@@ -630,11 +630,14 @@ Gateway，状态随之更新（见[额度推送验证](docs/upstream-quota-push-
 切换，下一次定时查询仍按实际额度判断。
 该状态独立于 CPA 的额度锁定，见[验证记录](docs/upstream-quota-guard-validation.md)。
 
-上游账号（Codex、Claude、Antigravity）都由 Owner 在 `/admin/cpa/`（“CPA 授权管理”）进行
-OAuth 授权、导入、重新授权、刷新、删除和额度查询，复用 Gateway 会话：Owner 先选出口，CPA 经该
-出口完成授权并把出口写进凭证。权重、共享/专属权限、会话并发、计费仍由 Gateway 管理。管理面板
-使用 v1.25.0 固定源码的受限构建，不暴露 CPA 管理密钥、配置编辑或任意上游请求。CPA 不接受
-命令行登录；任何时刻都不得让两个 sidecar 共享同一组 refresh token。
+上游账号（Codex、Claude、Antigravity）的凭据都由 Owner 在 Dashboard 的“上游账号”页面维护。
+页面顶部的“添加账号”区提供授权登录、导入凭据（粘贴 JSON 或选择文件）和添加 API Key 供应商；
+每张账号卡片可刷新凭据、删除凭据（需二次确认）或更换供应商 API Key，也可查询额度。Owner 先选
+出口，也可保留已有绑定，CPA 经该出口完成授权并把出口写进凭证。权重、共享/专属权限、会话并发、
+计费仍由 Gateway 管理。凭据写操作要求近期身份验证，页面不暴露 CPA 管理密钥、配置编辑或任意
+上游请求。原独立的 `/admin/cpa/` 面板已删除，旧地址跳转到该页面，见[凭据维护说明](docs/cpa-management.md)
+和[验证记录](docs/upstream-credentials-validation.md)。CPA 不接受命令行登录；任何时刻都不得让
+两个 sidecar 共享同一组 refresh token。
 
 公开模型按 CPA v8.1.17 的已接入 provider 目录和账号发现结果审核，由 Gateway 定价和控制权限。
 Antigravity 默认使用 `gemini-3.8-flash-high`。十个已审 ID 为 `gemini-3-flash`、`gemini-3.1-flash-lite`、`gemini-3.5-flash-lite`、
@@ -647,7 +650,7 @@ Codex Free 上游目录移除了 `gpt-6.1-terra`，Team、Plus 和 Pro 目录仍
 [兼容层升级规程](docs/compatibility-upgrades.md#antigravity-模型限制)。
 
 升级须在维护窗口完成数据库迁移及账号验收，不能仅替换镜像标签；价格随镜像内置目录更新。已有 CPA v8 凭据继续复用。
-参见[切换与回滚](docs/cpa-v8-cutover.md)、[模型与价格](docs/cpa-native-models.md)、[受限管理面板](docs/cpa-management.md)和
+参见[切换与回滚](docs/cpa-v8-cutover.md)、[模型与价格](docs/cpa-native-models.md)、[上游账号凭据维护](docs/cpa-management.md)和
 [v8.1.17 验证记录](docs/cpa-v8.1.17-validation.md)（[v8.1.1](docs/cpa-v8.1.1-validation.md)、[v8.0.77](docs/cpa-v8.0.77-validation.md)、[v8.0.76](docs/cpa-v8.0.76-validation.md)、[v8.0.69](docs/cpa-v8.0.69-validation.md)、[v8.0.59](docs/cpa-v8.0.59-validation.md)、[v8.0.58](docs/cpa-v8.0.58-validation.md)、[v8.0.30](docs/cpa-v8.0.30-validation.md) 保留为历史）。首次 v8 切换的
 [历史验证记录](docs/cpa-v8-validation.md)仍保留。
 
@@ -806,7 +809,7 @@ gateway version           显示版本与 revision
 ./scripts/restore-drill.sh backups/gateway-YYYYmmddTHHMMSSZ.dump.age
 ```
 
-OAuth volume 永不进入数据库备份；灾备后在“CPA 授权管理”页面重新授权各账号。
+OAuth volume 永不进入数据库备份；灾备后在“上游账号”页面重新授权各账号。
 生产数据库由固定 Compose 命名卷持久化；禁止执行
 `./scripts/compose.sh down -v`。每日 03:00 UTC 的本地 age 备份、14 组保留、
 每月/升级前恢复演练及计划迁机步骤见[部署与运维手册](docs/operations.md)。

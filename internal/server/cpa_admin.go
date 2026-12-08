@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
-	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -22,9 +21,6 @@ import (
 	gatewayproxy "github.com/wsw/codex-gateway/internal/proxy"
 	"github.com/wsw/codex-gateway/internal/store"
 )
-
-//go:embed assets/cpa/*
-var cpaAssets embed.FS
 
 const cpaOAuthTTL = 5 * time.Minute
 
@@ -60,11 +56,7 @@ func (s *Server) cpaAdminRoutes() {
 	write := func(h http.HandlerFunc) http.Handler {
 		return s.browserOrigin(s.requireRecentVerification(s.ownerOnly(s.operationAudit("cpa.credentials.operation", h))))
 	}
-	s.mux.Handle("GET /admin/cpa/{$}", read(s.cpaPage))
-	s.mux.Handle("GET /admin/cpa/assets/{file}", read(s.cpaAsset))
-	s.mux.Handle("GET /admin/cpa/api/{provider}/accounts", read(s.cpaAccounts))
-	s.mux.Handle("GET /admin/cpa/api/{provider}/concurrency", read(s.cpaConcurrency))
-	s.mux.Handle("PUT /admin/cpa/api/{provider}/accounts/{id}/status", write(s.cpaStatus))
+	s.mux.Handle("GET /admin/cpa/{$}", read(s.cpaPanelMoved))
 	s.mux.Handle("POST /admin/cpa/api/{provider}/oauth", write(s.cpaOAuthBegin))
 	s.mux.Handle("GET /admin/cpa/api/oauth/{id}/status", read(s.cpaOAuthStatus))
 	s.mux.Handle("POST /admin/cpa/api/oauth/{id}/callback", write(s.cpaOAuthCallback))
@@ -110,35 +102,10 @@ func (s *Server) operationAudit(eventType string, next http.Handler) http.Handle
 	})
 }
 
-func (s *Server) cpaPage(w http.ResponseWriter, r *http.Request) {
-	data, err := cpaAssets.ReadFile("assets/cpa/index.html")
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write(data)
-}
-
-func (s *Server) cpaAsset(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("file")
-	contentType := ""
-	switch name {
-	case "panel.js":
-		contentType = "text/javascript; charset=utf-8"
-	case "panel.css":
-		contentType = "text/css; charset=utf-8"
-	default:
-		http.NotFound(w, r)
-		return
-	}
-	data, err := cpaAssets.ReadFile("assets/cpa/" + name)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", contentType)
-	_, _ = w.Write(data)
+// cpaPanelMoved sends the former standalone panel's address to the dashboard's
+// upstream account pages, where the Owner now manages credentials.
+func (s *Server) cpaPanelMoved(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, "/#upstream-accounts", http.StatusSeeOther)
 }
 
 func cpaProvider(provider string) bool {
@@ -162,22 +129,6 @@ func (s *Server) cpaAccountRequest(w http.ResponseWriter, r *http.Request) (*htt
 		request.URL.Path = "/admin/anthropic-accounts"
 	}
 	return request, true
-}
-
-func (s *Server) cpaAccounts(w http.ResponseWriter, r *http.Request) {
-	if rr, ok := s.cpaAccountRequest(w, r); ok {
-		s.upstreamAccountsJSON(w, rr)
-	}
-}
-func (s *Server) cpaConcurrency(w http.ResponseWriter, r *http.Request) {
-	if rr, ok := s.cpaAccountRequest(w, r); ok {
-		s.upstreamAccountConcurrency(w, rr)
-	}
-}
-func (s *Server) cpaStatus(w http.ResponseWriter, r *http.Request) {
-	if rr, ok := s.cpaAccountRequest(w, r); ok {
-		s.setUpstreamAccountStatus(w, rr)
-	}
 }
 
 // cpaCall constructs every request from a fixed server-side route. No browser

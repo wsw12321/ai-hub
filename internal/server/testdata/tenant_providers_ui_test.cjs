@@ -228,3 +228,77 @@ test("the Owner deletes a disabled member's egress node after confirming", async
   assert.match(ui.node("tenant-providers-message").textContent, /已删除 carol 的出口服务器“office”/);
   assert.match(ui.node("tenant-egress-body").textContent, /成员还没有添加出口服务器/);
 });
+
+test("the Owner logs in through the CPA routes, keeping or choosing an egress", async () => {
+  const ui = dashboard("owner");
+  ui.run("loadUpstreamAccounts = async () => { globalThis.reloaded = (globalThis.reloaded || 0) + 1; }; upstreamAccountQueryFromForm = () => ({});");
+  ui.run('upstreamAccountProvider = "codex";');
+  for (const [choice, body] of [["__preserve__", {}], ["", {egress_server_id: ""}], ["node-1", {egress_server_id: "node-1"}]]) {
+    ui.form("upstream-add-form", {egress_server_id: choice});
+    ui.responses.push({id: "flow", url: "https://auth.openai.com/oauth/authorize?state=s", expires_in: 300});
+    await ui.run('startProviderOAuth("owner")');
+    assert.deepEqual(ui.calls.at(-1), {path: "/admin/cpa/api/codex/oauth", method: "POST", body});
+  }
+  assert.equal(ui.node("upstream-oauth-link").href, "https://auth.openai.com/oauth/authorize?state=s");
+  assert.equal(ui.run("providerOAuth.scope"), "owner");
+  ui.responses.push({status: "wait"});
+  await ui.run("pollProviderOAuth(providerOAuth)");
+  assert.equal(ui.calls.at(-1).path, "/admin/cpa/api/oauth/flow/status");
+  ui.responses.push({status: "ok", account_id: "a000000000000001"});
+  await ui.run("pollProviderOAuth(providerOAuth)");
+  assert.equal(ui.run("providerOAuth"), null);
+  assert.equal(ui.run("reloaded"), 1);
+  // A login started for one provider is not finished after switching to another.
+  ui.responses.push({id: "flow2", url: "https://claude.ai/oauth/authorize?state=s", expires_in: 300});
+  ui.run('upstreamAccountProvider = "anthropic";');
+  await ui.run('startProviderOAuth("owner")');
+  const calls = ui.calls.length;
+  ui.run('upstreamAccountProvider = "codex";');
+  await ui.run("pollProviderOAuth(providerOAuth)");
+  assert.equal(ui.calls.length, calls);
+});
+
+test("only the Owner imports Antigravity credentials", async () => {
+  const member = dashboard();
+  member.run("openDialog = () => {};");
+  member.form("provider-add-form", {provider: "antigravity", egress_server_id: ""});
+  assert.throws(() => member.run('openProviderImport("member")'), /只能授权登录/);
+  const ui = dashboard("owner");
+  ui.run('openDialog = () => {}; upstreamAccountProvider = "antigravity"; loadUpstreamAccounts = async () => {}; upstreamAccountQueryFromForm = () => ({});');
+  ui.form("upstream-add-form", {egress_server_id: "__preserve__"});
+  ui.run('openProviderImport("owner")');
+  const form = ui.node("provider-import-form");
+  assert.equal(form.dataset.scope, "owner");
+  assert.equal(ui.node("provider-import-title").textContent, "导入 Antigravity 凭据");
+  form.elements = {credentials: {value: '{"refresh_token":"rt","email":"x@example.com"}'}, file: {value: "", files: []}};
+  ui.node("provider-import-dialog").close = () => {};
+  ui.context.event = {currentTarget: form};
+  ui.responses.push({status: "ok", account_id: "a000000000000001"});
+  await ui.run("submitProviderImport(event)");
+  assert.deepEqual(ui.calls.at(-1), {path: "/admin/cpa/api/antigravity/credentials", method: "POST", body: {refresh_token: "rt"}});
+});
+
+test("the Owner replaces a supplier's key without resending its address or egress", async () => {
+  const ui = dashboard("owner");
+  ui.run('upstreamAccountProvider = "codex"; loadUpstreamAccounts = async () => {}; upstreamAccountQueryFromForm = () => ({}); openDialog = () => {};');
+  ui.form("upstream-add-form", {egress_server_id: "node-1"});
+  const form = ui.form("provider-supplier-form", {api_key: "", url: ""});
+  ui.run('openProviderSupplier("owner", {provider: "codex", id: "f000000000000001", label: "备用"})');
+  assert.equal(form.dataset.accountId, "f000000000000001");
+  assert.equal(form.elements.url.disabled, true);
+  assert.equal(ui.node("provider-supplier-url").classList.contains("hidden"), true);
+  form.elements.api_key.value = "sk-new";
+  ui.node("provider-supplier-dialog").close = () => {};
+  ui.context.event = {currentTarget: form};
+  ui.responses.push({status: "ok", account_id: "f000000000000001"});
+  await ui.run("submitProviderSupplier(event)");
+  assert.deepEqual(ui.calls.at(-1), {path: "/admin/cpa/api/codex/suppliers/f000000000000001", method: "PUT", body: {api_key: "sk-new"}});
+  // Adding one sends the address and the chosen egress.
+  ui.run('openProviderSupplier("owner")');
+  form.elements.api_key.value = "sk-add";
+  form.elements.url.value = " https://api.example.test/v1 ";
+  ui.responses.push({status: "ok", account_id: "f000000000000002"});
+  await ui.run("submitProviderSupplier(event)");
+  assert.deepEqual(ui.calls.at(-1), {path: "/admin/cpa/api/codex/suppliers", method: "POST",
+    body: {api_key: "sk-add", url: "https://api.example.test/v1", egress_server_id: "node-1"}});
+});
