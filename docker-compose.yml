@@ -131,6 +131,13 @@ services:
           # An empty directory keeps other Gateway functions available when
           # the optional host log reader has not been installed yet.
           create_host_path: true
+      # Optional host version manager. Only its dedicated socket is visible.
+      - type: bind
+        source: /run/codex-gateway-versions
+        target: /run/codex-gateway-versions
+        read_only: true
+        bind:
+          create_host_path: true
     tmpfs:
       # GATEWAY_REQUEST_SPOOL_LIMIT concurrent 64 MiB request spools plus one
       # body-sized margin for filesystem/accounting overhead and cleanup

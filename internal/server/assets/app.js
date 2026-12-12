@@ -26,6 +26,7 @@ const sectionTitles = {
   "antigravity-accounts": "上游账号",
   "anthropic-accounts": "Claude 账号",
   information: "数据维护",
+  versions: "版本管理",
   providers: "我的供应商",
   "tenant-providers": "租户供应商",
   "my-plans": "我的套餐",
@@ -47,6 +48,7 @@ ownerOnlySections.add("model-identification");
 ownerOnlySections.add("groups");
 ownerOnlySections.add("invitations");
 ownerOnlySections.add("information");
+ownerOnlySections.add("versions");
 ownerOnlySections.add("monitoring");
 ownerOnlySections.add("tenant-providers");
 ownerOnlySections.add("market");
@@ -1432,6 +1434,7 @@ async function copyText(value) {
 }
 
 function clearSensitiveDOM() {
+  resetVersions();
   resetCPAErrors();
   resetEgressServers();
   resetSiteContent();
@@ -3052,6 +3055,7 @@ function renderState(value) {
   if (!state.user) throw new Error("管理台状态缺少当前用户信息。");
   const owner = state.user.role === "owner";
   if (previousUser && (previousUser.id !== state.user.id || previousUser.role !== state.user.role)) {
+    resetVersions();
     resetCPAErrors();
     resetUserUpstreamAccess();
     resetBrowserHandoff();
@@ -13820,7 +13824,245 @@ function bindModelIdentification() {
   bindAsync("model-identification-form", "submit", submitModelIdentification, "启动中…", modelIdentificationRequestCurrent);
 }
 
+// Version jobs belong to the host and can outlive both this tab and Gateway.
+// Only status reads are retried. A lost POST response may mean the job started.
+const versionActions = {fetch: "拉取 Git 提交", select: "切换提交", pull: "拉取镜像", upgrade: "升级", rollback: "回退", backup: "加密备份", drill: "恢复演练", restart: "重启"};
+const versionServices = new Set(["gateway", "codex-compat", "account-egress"]);
+let versionSnapshot = null;
+let versionTimer = 0;
+let versionRead = 0;
+let versionPending = null;
+let versionReady = false;
+
+function stopVersionPolling() {
+  versionRead++;
+  globalThis.window?.clearTimeout?.(versionTimer);
+  versionTimer = 0;
+}
+
+function resetVersions() {
+  stopVersionPolling();
+  versionSnapshot = versionPending = null;
+  versionReady = false;
+  hide("versions-content");
+  hide("versions-message");
+  for (const key of ["message", "current", "latest", "previous", "revision", "target", "selected", "progress", "jobs", "service-target", "services", "backups"]) {
+    const node = byId(`versions-${key}`);
+    node?.replaceChildren();
+    node?.removeAttribute?.("title");
+  }
+}
+
+function versionMessage(message = "", kind = "error") {
+  const output = byId("versions-message");
+  output.textContent = message;
+  output.dataset.kind = kind;
+  output.classList.toggle("hidden", !message);
+}
+
+function versionRunning() {
+  return versionSnapshot?.jobs.some(job => job.status === "running");
+}
+
+function versionBusy() {
+  return !versionReady || Boolean(versionPending) || versionRunning();
+}
+
+function versionHash(revision) {
+  return revision?.slice(0, 10) || "—";
+}
+
+function syncVersionControls() {
+  const target = byId("versions-revision");
+  const busy = versionBusy();
+  const commit = versionSnapshot?.commits.find(item => item.revision === target.value);
+  target.disabled = busy || !commit;
+  byId("versions-refresh").disabled = Boolean(versionPending);
+  byId("versions-target").textContent = commit ? `${formatDateTime(commit.date, "—")} · ${commit.revision}` : "请先拉取 Git 提交。";
+  byId("versions-service-target").textContent = commit ? `单独升级至 ${versionHash(commit.revision)} 时，其余应用的镜像和配置须与目标一致。` : "";
+  for (const button of all("[data-version-action]")) {
+    const action = button.dataset.versionAction;
+    button.disabled = busy || (["select", "pull", "upgrade"].includes(action) && !commit) ||
+      (action === "rollback" && !versionSnapshot?.previous);
+  }
+}
+
+function versionButton(action, field, value, label) {
+  return element("button", {type: "button", className: "secondary", text: label,
+    dataset: {versionAction: action, [field]: value}, attributes: {"aria-label": `${label} ${value}`}});
+}
+
+function renderVersionService(service) {
+  const {name, status, health, image} = service;
+  const stateLabel = {running: "运行中", exited: "已退出", restarting: "重启中", paused: "已暂停", created: "已创建", missing: "未部署"};
+  const healthLabel = {healthy: "健康", unhealthy: "异常", starting: "启动中"};
+  const label = status === "running" && healthLabel[health] || stateLabel[status] || status || "未知";
+  const tone = status !== "running" || health === "unhealthy" ? "failed" : health === "healthy" ? "ok" : "unknown";
+  return element("div", {className: "versions-row"},
+    element("div", {}, element("strong", {text: name}), element("code", {text: image || "—"})),
+    element("span", {className: "status-badge", text: label, dataset: {status: tone}}),
+    versionServices.has(name) && element("div", {className: "button-group"},
+      versionButton("restart", "service", name, "重启"), versionButton("upgrade", "service", name, "单独升级")));
+}
+
+function renderVersionBackup(backup) {
+  const size = backup.size < 1048576 ? `${(backup.size / 1024).toFixed(1)} KiB` : `${(backup.size / 1048576).toFixed(1)} MiB`;
+  return element("div", {className: "versions-row"},
+    element("div", {}, element("strong", {text: formatDataTime(backup.created_at)}), element("code", {text: backup.name})),
+    element("span", {text: size}), versionButton("drill", "backup", backup.name, "恢复演练"));
+}
+
+function renderVersionJobs(jobs) {
+  const container = byId("versions-jobs");
+  const active = jobs.find(job => job.status === "running");
+  const progress = active ? active.logs?.at(-1) || "任务执行中…" : jobs.length ? "展开记录查看日志" : "";
+  if (byId("versions-progress").textContent !== progress) byId("versions-progress").textContent = progress;
+  if (!jobs.length) {
+    container.replaceChildren(element("p", {text: "暂无任务记录。"}));
+    return;
+  }
+  // Keep expanded history, keyboard focus and log scroll positions on each poll.
+  const existing = new Map(all("details", container).map(row => [row.dataset.id, row]));
+  if (!existing.size) container.replaceChildren();
+  jobs.forEach((job, index) => {
+    let row = existing.get(job.id);
+    if (!row) {
+      row = element("details", {className: "collapsible", dataset: {id: job.id}},
+        element("summary"), element("p"), element("pre", {attributes: {tabindex: 0, "aria-label": "任务日志"}}));
+      row.open = index === 0 && job.status !== "succeeded";
+      container.insertBefore(row, container.children[index] || null);
+    }
+    existing.delete(job.id);
+    if (row.dataset.status === job.status && job.status !== "running") return;
+    if (row.dataset.status !== job.status) {
+      row.dataset.status = job.status;
+      const title = [versionActions[job.action], job.service, job.revision && versionHash(job.revision)].filter(Boolean).join(" · ");
+      const label = {running: "in_progress", succeeded: "completed", failed: "failed"}[job.status];
+      row.querySelector("summary").replaceChildren(statusBadge(label), element("strong", {text: title}),
+        element("span", {className: "collapsible-meta", text: formatDataTime(job.started_at)}));
+      row.querySelector("p").textContent = [`操作人 ${job.actor}`, job.revision, job.backup, job.finished_at && `结束于 ${formatDataTime(job.finished_at)}`].filter(Boolean).join(" · ");
+    }
+    const log = row.querySelector("pre");
+    const atEnd = log.scrollHeight - log.clientHeight - log.scrollTop < 4;
+    log.textContent = job.logs?.join("\n") || "等待任务日志…";
+    if (atEnd) log.scrollTop = log.scrollHeight;
+  });
+  for (const row of existing.values()) row.remove();
+}
+
+function renderVersions(result) {
+  const select = byId("versions-revision");
+  // A refresh should preserve an explicit historical choice. Follow the branch
+  // tip after a fetch only when the last tip was already highlighted.
+  const followMain = result.jobs[0]?.action === "fetch" && select.value === versionSnapshot?.commits[0]?.revision;
+  const candidate = followMain ? result.commits[0]?.revision : select.value || result.selected;
+  if (result.commits.length) {
+    select.replaceChildren(...result.commits.map(({revision, subject}) =>
+      element("option", {text: `${versionHash(revision)} · ${subject}`, attributes: {value: revision}})));
+    if (result.commits.some(commit => commit.revision === candidate)) select.value = candidate;
+  } else select.replaceChildren(element("option", {text: "暂无提交", attributes: {value: ""}}));
+  for (const [key, revision] of Object.entries({current: result.current, latest: result.commits[0]?.revision, previous: result.previous})) {
+    const node = byId(`versions-${key}`);
+    node.textContent = versionHash(revision);
+    node.title = revision || "";
+  }
+  byId("versions-selected").textContent = result.selected ? `已在独立目录检出 ${versionHash(result.selected)}` : "可直接升级或提前准备";
+  byId("versions-services").replaceChildren(...(result.services.length ? result.services.map(renderVersionService) : [element("p", {text: "未获取到容器状态。"})]));
+  byId("versions-backups").replaceChildren(...(result.backups.length ? result.backups.map(renderVersionBackup) : [element("p", {text: "暂无可演练的加密备份。"})]));
+  show("versions-content");
+  renderVersionJobs(result.jobs);
+}
+
+async function loadVersions() {
+  if (!ownerSectionVisible("versions") || versionPending) return;
+  stopVersionPolling();
+  const sequence = versionRead, generation = identityGeneration;
+  const current = () => sequence === versionRead && generation === identityGeneration && ownerSectionVisible("versions");
+  if (!versionSnapshot) versionMessage("正在连接宿主机运维服务…", "ok");
+  byId("versions-refresh").disabled = true;
+  try {
+    const result = await api("/admin/versions", {}, current);
+    if (!current()) return;
+    if (![result?.commits, result?.services, result?.backups, result?.jobs].every(Array.isArray)) throw new Error("版本信息格式异常。");
+    renderVersions(result);
+    versionSnapshot = result;
+    versionReady = true;
+    versionMessage();
+    if (versionRunning()) versionTimer = window.setTimeout(loadVersions, 2000);
+  } catch (error) {
+    if (!current()) return;
+    versionReady = false;
+    if (error.status === 401 || error.status === 403) {
+      resetVersions();
+      byId("versions-refresh").disabled = false;
+      versionMessage(friendlyError(error));
+    } else if (versionSnapshot && (error.network || error.status >= 500)) {
+      versionMessage("与运维服务的连接暂时中断，正在重连。任务可能仍在执行，请勿重复提交。");
+      versionTimer = window.setTimeout(loadVersions, 5000);
+    } else if (error.code === "version_service_unavailable") {
+      versionMessage("无法连接运维服务。请在宿主机安装并启动版本管理服务，检查网关的套接字挂载后刷新。");
+    } else versionMessage(friendlyError(error));
+  } finally {
+    if (current()) syncVersionControls();
+  }
+}
+
+async function submitVersionJob({versionAction: action, service, backup}) {
+  if (!ownerSectionVisible("versions") || versionBusy()) return;
+  const payload = {action};
+  if (action === "rollback") payload.revision = versionSnapshot.previous;
+  if (["select", "pull", "upgrade"].includes(action)) payload.revision = byId("versions-revision").value;
+  if (service) payload.service = service;
+  if (backup) payload.backup = backup;
+  if (action === "restart" && !window.confirm(`确定重启 ${service}？正在处理的请求可能中断。`)) return;
+  if (action === "upgrade" || action === "rollback") {
+    const scope = service ? ` ${service} ` : "全部应用服务";
+    if (!window.confirm(`确定将${scope}${versionActions[action]}至以下版本？\n${payload.revision}\n\n网关将在备份、恢复演练和部署期间暂停服务，耗时取决于数据量。数据库迁移后可能无法回退，系统不会自动恢复生产库。`)) return;
+  }
+  stopVersionPolling();
+  versionPending = payload;
+  syncVersionControls();
+  const generation = identityGeneration;
+  const current = () => versionPending === payload && generation === identityGeneration && !loggingOut &&
+    state?.user?.role === "owner" && location.hash === "#versions";
+  try {
+    const job = await sensitiveAction(() => api("/admin/versions/jobs", {method: "POST", body: JSON.stringify(payload)}, current), current);
+    if (current()) {
+      versionReady = false;
+      versionSnapshot = {...versionSnapshot, jobs: [job, ...versionSnapshot.jobs]};
+      renderVersionJobs(versionSnapshot.jobs);
+      versionMessage();
+    }
+  } catch (error) {
+    if (!current()) return;
+    if (error.network || error.status >= 500 || error.code === "version_job_conflict") {
+      versionReady = false;
+      notice(`${friendlyError(error)} 请核对任务记录，避免重复提交。`, "error", true);
+    } else versionMessage(friendlyError(error));
+  } finally {
+    if (versionPending === payload) {
+      versionPending = null;
+      syncVersionControls();
+      if (!versionReady) await loadVersions();
+    }
+  }
+}
+
+function bindVersions() {
+  byId("versions-refresh").addEventListener("click", () => loadVersions());
+  byId("versions-revision").addEventListener("change", syncVersionControls);
+  byId("versions-content").addEventListener("click", event => {
+    const button = event.target.closest("button[data-version-action]");
+    if (button && !button.disabled) submitVersionJob(button.dataset);
+  });
+}
+
 function syncVisiblePolling() {
+  if (ownerSectionVisible("versions")) loadVersions();
+  else if (versionPending && location.hash !== "#versions") {
+    resetVersions();
+    if (reauthRequestCurrent && !reauthRequestCurrent()) cancelReauthentication();
+  } else stopVersionPolling();
   if (ownerSectionVisible(upstreamAccountSection())) startUpstreamConcurrency();
   else if (upstreamConcurrencyPolling) stopUpstreamConcurrency();
   if (ownerSectionVisible("monitoring")) startMonitoring();
@@ -14847,6 +15089,7 @@ function bindUI() {
   });
   bindUserUpstreamAccess();
   bindSiteSettings();
+  bindVersions();
   bindBrowserHandoff();
   bindNavigation();
   bindOverview();

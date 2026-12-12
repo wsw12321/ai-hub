@@ -346,7 +346,13 @@ func (s *Server) decodeBillingPlanFields(w http.ResponseWriter, r *http.Request,
 		s.billingInputError(w, r)
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
+	return decodeAllowedJSONFields(w, r, 32<<10, fields)
+}
+
+// decodeAllowedJSONFields rejects unknown, duplicate, case-folded and null
+// fields. The caller decides which of the allowed fields are required.
+func decodeAllowedJSONFields(w http.ResponseWriter, r *http.Request, limit int64, fields map[string]any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	decoder := json.NewDecoder(r.Body)
 	start, err := decoder.Token()
 	if err != nil || start != json.Delim('{') {

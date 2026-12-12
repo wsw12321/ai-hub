@@ -1369,6 +1369,9 @@ HTTPS/SSE 继续。这是预期的传输协商，不是 Cloudflare 缓冲、上�
 
 ## 10. 升级和回滚
 
+采用 CI 镜像的单台 Linux 服务器可选配[网页版本管理](version-management.md)。
+首次接入、维护窗口、回退限制和离线排障见该页。
+
 升级 Gateway 前先按第 8 节生成新的数据库密文备份并成功完成恢复演练。价格目录
 随镜像发布；从仍使用 `GATEWAY_USAGE_PRICING_JSON` 的版本升级时，先按
 [迁移到内置价格目录](#迁移到内置价格目录)处理旧值，否则 Compose 与新 Gateway 都会拒绝运行。

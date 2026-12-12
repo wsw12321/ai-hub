@@ -4657,6 +4657,43 @@ button.share-bar-key:hover, .share-bar-key[aria-pressed="true"] { background: va
   color: #fff; background: var(--danger);
 }
 
+/* Version management */
+#versions-content { display: grid; gap: 1rem; }
+#versions-message { margin: 0 0 1rem; }
+#versions-content p, #versions-content .panel-heading > span { margin: .25rem 0 0; color: var(--muted); font-size: .85rem; }
+#versions-content .panel-heading { flex-wrap: wrap; align-items: center; gap: .45rem 1rem; margin: 0 0 .6rem; }
+#versions-content .button-group { flex-wrap: wrap; }
+.versions-summary, .versions-picker, .versions-actions, .versions-row { display: flex; flex-wrap: wrap; align-items: center; gap: .8rem 1rem; }
+.versions-summary { padding-bottom: 1rem; border-bottom: 1px solid var(--line); }
+.versions-summary > div { flex: 1 1 8rem; }
+.versions-summary span { display: block; margin-bottom: .25rem; color: var(--muted); font-size: .83rem; }
+.versions-summary strong { font: 650 1.12rem var(--mono); }
+#versions-current { color: var(--accent-text); }
+.versions-picker { align-items: end; margin-top: 1rem; }
+.versions-picker label { flex: 1 1 16rem; }
+.versions-picker select { text-overflow: ellipsis; }
+.versions-actions { padding-top: 1rem; font-size: .9rem; }
+.versions-actions > div:first-child { flex: 1 1 24rem; }
+.versions-row { padding: .7rem 0; font-size: .9rem; }
+.versions-row + .versions-row, #versions-jobs details + details { border-top: 1px solid var(--line); }
+.versions-row:last-child { padding-bottom: 0; }
+.versions-row > div:first-child { flex: 1 1 15rem; min-width: 0; }
+.versions-row code { display: block; font: .8rem/1.6 var(--mono); color: var(--muted); }
+.versions-row button { min-height: 2.2rem; padding: .45rem .75rem; font-size: .86rem; }
+#versions-jobs, #versions-backups { max-height: 23rem; overflow-y: auto; padding-inline: .3rem; }
+#versions-jobs > details { padding: .3rem 0; font-size: .9rem; }
+#versions-jobs pre {
+  max-height: 13rem; overflow: auto; margin: .6rem 0; padding: .7rem .9rem; border-radius: var(--radius-sm);
+  background: var(--code-bg); font: .82rem/1.7 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+@media (max-width: 620px) {
+  .versions-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .versions-summary strong { font-size: 1rem; }
+  .versions-picker > button, .versions-actions .button-group, .versions-row .button-group { width: 100%; }
+  .versions-actions button, .versions-row .button-group button { flex: 1 1 auto; }
+  .versions-row > div:first-child { flex-basis: 100%; }
+}
+
 /* Shared disclosure: a chevron summary for lists that start collapsed. */
 details.collapsible > summary,
 .model-picker-brand > summary {

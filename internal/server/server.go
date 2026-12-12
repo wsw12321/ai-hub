@@ -33,6 +33,7 @@ type Server struct {
 	// probeAccountLimit reads a probe's pinned account limit; tests replace it.
 	probeAccountLimit     func(context.Context, *http.Request, string) (int64, error)
 	cpaAdmin              *cpaAdminState
+	versionClient         *http.Client
 	readCPAErrorLogs      func(context.Context, string, string, string, time.Time) ([]cpalogs.Entry, error)
 	egressOnce            sync.Once
 	egressRuntime         *accountEgressRuntime
@@ -117,6 +118,7 @@ func New(cfg config.Config, repository *store.Store, logger *slog.Logger) (*Serv
 	}
 	s := &Server{
 		config: cfg, store: repository, identity: identityService,
+		versionClient:    newVersionClient("/run/codex-gateway-versions/manager.sock"),
 		readCPAErrorLogs: cpalogs.Read,
 		upstream:         gatewayproxy.New(cfg.SidecarURL, cfg.SidecarToken),
 		logger:           logger, mux: http.NewServeMux(), attempts: newAttemptLimiter(), quotas: newUpstreamQuotaLimiter(),
@@ -256,6 +258,8 @@ func (s *Server) routes() {
 	s.mux.Handle("GET /admin/upstream-access/users", s.requireSession(s.ownerOnly(http.HandlerFunc(s.userUpstreamAccessBatchJSON))))
 	s.mux.Handle("PUT /admin/upstream-access/users", s.browserOrigin(s.requireRecentVerification(s.ownerOnly(http.HandlerFunc(s.setUserUpstreamAccessBatch)))))
 	s.mux.Handle("GET /admin/upstream-accounts/concurrency", s.requireSession(s.ownerOnly(http.HandlerFunc(s.upstreamAccountConcurrency))))
+	s.mux.Handle("GET /admin/versions", s.requireSession(s.ownerOnly(http.HandlerFunc(s.versionsJSON))))
+	s.browserPOST("/admin/versions/jobs", s.requireRecentVerification(s.ownerOnly(http.HandlerFunc(s.createVersionJob))))
 	s.mux.Handle("GET /admin/information", s.requireSession(s.ownerOnly(http.HandlerFunc(s.informationJSON))))
 	s.mux.Handle("POST /admin/information/preview", s.browserOrigin(s.requireSession(s.ownerOnly(http.HandlerFunc(s.previewInformationCleanup)))))
 	s.mux.Handle("POST /admin/information/jobs", s.browserOrigin(s.requireRecentVerification(s.ownerOnly(http.HandlerFunc(s.createInformationCleanupJob)))))

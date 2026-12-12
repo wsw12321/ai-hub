@@ -119,6 +119,18 @@ sys.exit("unexpected daemon operation in egress test")
             os.chown(self.secret, -1, self.gid)
         self.settings = dict(self.baseline)
 
+    def test_version_management_respects_oidc_opt_in(self):
+        for enabled in (False, True):
+            settings = {**self.baseline, **(self.oidc_settings if enabled else {})}
+            (self.root / ".env").write_text("".join(f"{k}={v}\n" for k, v in settings.items()))
+            result = subprocess.run(
+                ["sh", str(self.root / "scripts/compose.sh"), "--auto-oidc", "config", "--format", "json"],
+                env=self.env, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            gateway = json.loads(result.stdout)["services"]["gateway"]
+            self.assertEqual(gateway["environment"]["OIDC_ENABLED"], str(enabled).lower())
+
     def run_script(self, settings=None, apply=False, **env):
         if settings:
             self.settings.update(settings)
