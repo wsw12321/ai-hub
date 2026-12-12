@@ -73,15 +73,15 @@ chmod 0600 .env
 `scripts/compose.sh`、`scripts/validate-compose.sh` 和 Gateway 都会拒绝运行，避免旧值被
 静默忽略。迁移步骤见[迁移到内置价格目录](#迁移到内置价格目录)。
 
-内置目录于 2026-10-17 核对 [OpenAI API Pricing](https://developers.openai.com/api/docs/pricing/)
-及对应供应商的官方定价：
+内置目录于 2026-12-12 新增 GPT-6.3 Astra，保留此前各模型的价格。
+对照 [OpenAI API Pricing](https://developers.openai.com/api/docs/pricing/) 的核对记录见
+[v8.1.22 验证记录](cpa-v8.1.22-validation.md#新增定价)。
 
+- GPT-6.3 Astra 支持 Standard 和 Fast，最大输入 922,000 Token。Flex 未开放。
 - GPT-6 Sol/Luna 采用各自报价。
 - GPT-5.6 Sol 使用至少持续至 2026-11-21 的促销价，见 [GPT-6 与 GPT-5.6 服务端配置](gpt-5.6-server-configuration.md)。
-- AGY 使用五个精确 Gemini ID，在 1,048,576 输入 Token 内按统一 Standard 价计费，输出包含 thinking。
-  这些本地费用不是 AGY 订阅账单。
-- Argon-high 采用 Gemini 4 Argon API 价格（适用至 2026-11-30）。基础 Argon 与 Muse 未启用。
-- Claude 标准价格同日核对 [Anthropic API Pricing](https://platform.claude.com/docs/en/about-claude/pricing)。
+- AGY 使用十个精确 Gemini ID，Standard 价格和分档见 [Antigravity 目录与价格](cpa-native-models.md#v8117-antigravity-目录与价格)。
+- Claude 标准价格参照 [Anthropic API Pricing](https://platform.claude.com/docs/en/about-claude/pricing)。
   覆盖的模型是 `claude-fable-5-1`、`claude-fable-5-2`、`claude-opus-5-5`、`claude-sonnet-5-5`、`claude-haiku-4-5-20251001`
   和 `claude-haiku-5-5`，五价与上下文分档见 [Claude 定价说明](claude-code.md#标准-api-定价与目录升级)。
   Claude Fast、Batch 与地区附加费不在范围内。
@@ -102,7 +102,7 @@ Owner 可在“模型定价”修改完整基础价格矩阵，操作和升级�
 ```json
 {
   "schema_version": 2,
-  "catalog_as_of": "2026-10-17",
+  "catalog_as_of": "2026-12-12",
   "fx_as_of": "2026-08-20",
   "usd_cny_rate": "7.20",
   "fallback_policy": {
@@ -143,8 +143,8 @@ Owner 可在“模型定价”修改完整基础价格矩阵，操作和升级�
 用别名、通配符或相近模型价格代替。设备码登录后应把 `/v1/models` 与该集合和
 用户模型权限、API Key 白名单逐一核对。
 
-`gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6.1-terra`、`gpt-6-sol`、`gpt-6-luna`、`gpt-5.6-sol` 和 `gpt-5.6-luna` 分别使用官方对应模型的
-Standard/Flex/Fast 长短档报价，缓存写入均为独立计费的 `cache_write_mode=separate`。
+`gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6.1-terra`、`gpt-6-sol`、`gpt-6-luna`、`gpt-5.6-sol` 和 `gpt-5.6-luna`
+沿用原有 Standard/Flex/Fast 长短档报价，缓存写入均为独立计费的 `cache_write_mode=separate`。
 
 v2 是严格的 tagged union：不得在同一配置中混入旧的模型级三价字段；未写
 `schema_version` 的配置仍按 v1 解析，只用于过渡和升级时结算已经执行中的 v1
@@ -328,16 +328,13 @@ git diff -- deploy/images.sources deploy/images.lock.env
 `latest`。CLIProxyAPI 的构建证明 `deploy/codex-compat/plugin.lock.json` 中的 tag 的 peeled
 commit 正是锁定的 commit，并校验残余补丁和模型目录的 SHA-256，不匹配就会失败。镜像标签同样
 记录在该锁文件中，统一提供 Codex、Antigravity 与 Claude，校验脚本和 CI 使用实际完整标签。
-本次升级只退役上游已删除的 `gpt-5.5`，不新增公开模型；一次性目录迁移、价格合并和兼容回滚见
-[CPA v8 操作流程](cpa-v8-cutover.md)。v8.0.30 加入的 `claude-haiku-5-5` 与 `gemini-4-argon-high`
-保持不变；基础 Argon 的 `gemini` provider 和 Muse 的 `meta` provider 均未接入，因此没有相应价格、权限或路由。
-当前固定的 v8.1.1 保留已有模型，升级可沿用现有数据库和凭证卷。
-Gateway 已为 `gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6.1-terra` 和 `claude-fable-5-2` 配置价格。
+从 v8.1.17 升级到 v8.1.22 可沿用现有数据库和凭证卷。请同时更新 Gateway 与 CPA 镜像，
+以便加载 `gpt-6.3-astra` 的内置定价和上游目录。已有模型价格不变。
 Antigravity 新增的 `gemini-4-neon-xhigh` 在审核定价前由 CPA 排除。
 既有 v8.0.48 目录迁移仍按原流程保留：价格合并须先移除 `gpt-5.5`，数据库迁移
 `0038_cpa_v8_0_48_model_catalog.sql` 必须在镜像切换前完成。
 Codex refresh 结果不确定时不再重试，需重新授权，详见 [CPA v8 操作流程](cpa-v8-cutover.md)。
-本地验证及后续 CI、真实账号验收范围见 [本次验证记录](cpa-v8.1.1-validation.md)。
+本地验证及真实账号验收范围见 [本次验证记录](cpa-v8.1.22-validation.md)。
 2026-10-12 安全更新使用 Go 1.26.9 构建，并将 CPA 的 `golang.org/x/net`
 升级到 `v0.60.0`，修复 `CVE-2026-78669`；关联依赖由 Go 模块版本选择同步更新。
 2026-11-07 安全更新将 CPA 与 mihomo 的 `golang.org/x/net` 升级到 `v0.62.0`（`CVE-2026-78661`），

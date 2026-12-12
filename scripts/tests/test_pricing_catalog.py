@@ -32,7 +32,7 @@ class PricingCatalogTests(unittest.TestCase):
         cls.catalog = json.loads(CATALOG.read_text())
 
     def test_claude_standard_prices_and_context_limits(self):
-        self.assertEqual(self.catalog["catalog_as_of"], "2026-12-06")
+        self.assertEqual(self.catalog["catalog_as_of"], "2026-12-12")
         self.assertEqual(self.catalog["fx_as_of"], "2026-08-20")
         self.assertEqual(self.catalog["usd_cny_rate"], "7.20")
         self.assertEqual(self.catalog["fallback_policy"], {
@@ -79,6 +79,13 @@ class PricingCatalogTests(unittest.TestCase):
                         self.assertEqual({field: Decimal(value) for field, value in actual.items()},
                                          {field: Decimal(value) * Decimal(multiplier)
                                           for field, value in zip(fields, prices)})
+
+    def test_gpt_63_astra_only_prices_standard_and_fast(self):
+        rule = self.catalog["models"]["gpt-6.3-astra"]
+        self.assertEqual(rule["cache_write_mode"], "separate")
+        self.assertEqual(rule["max_input_tokens"], 922000)
+        self.assertEqual(rule["long_context_threshold_tokens"], 272000)
+        self.assertEqual(set(rule["service_tiers"]), {"standard", "fast"})
 
     def test_retained_argon_high_price(self):
         rule = self.catalog["models"]["gemini-4-argon-high"]

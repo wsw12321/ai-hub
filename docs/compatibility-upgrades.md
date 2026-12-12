@@ -121,10 +121,10 @@ Gemini 4 Neon XHigh 在 v8.1.1 加入。精确匹配这些 ID 可保留已审的
 
 ### Provider 缓存与会话标识
 
-CPA 推导的会话身份包含调用方作用域。v8.1.17 的 Antigravity 推理重放在有上游凭证作用域时
+CPA 推导的会话身份包含调用方作用域。v8.1.22 的 Antigravity 推理重放在有上游凭证作用域时
 也将其纳入缓存键，续传凭证绑定使用调用方与续传令牌作为键。客户端提供的 `prompt_cache_key`
 沿用 CPA 原生传递规则。已知的缓存键缺口与本次升级的核对记录见
-[CPA Provider 缓存键核对](cpa-provider-cache-audit.md) 和 [v8.1.17 验证记录](cpa-v8.1.17-validation.md)。
+[CPA Provider 缓存键核对](cpa-provider-cache-audit.md) 和 [v8.1.22 验证记录](cpa-v8.1.22-validation.md)。
 
 ### 额度查询
 
@@ -364,6 +364,10 @@ Antigravity 新增的 `gemini-4-neon-xhigh` 加入排除列表。过程见 [v8.1
 
 2026-12-06 升级到 v8.1.17。现有残余补丁可直接应用，Gateway 为 CPA 发现的五个 Antigravity ID
 增加价格和路由。过程见 [v8.1.17 验证记录](cpa-v8.1.17-validation.md)。
+
+2026-12-12 升级到 v8.1.22。插件使用上游 schema 13，现有插件源码和残余补丁均无需修改。
+Codex 目录新增 `gpt-6.3-astra`，Gateway 增加该模型的 Standard 和 Fast 价格，旧模型价格不变。
+过程见 [v8.1.22 验证记录](cpa-v8.1.22-validation.md)。
 
 ### 回退
 

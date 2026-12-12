@@ -47,7 +47,7 @@ func TestOfficialPricingV2TemplateMatrix(t *testing.T) {
 	if pricing.SchemaVersion != PricingSchemaV2 {
 		t.Fatalf("schema version = %d", pricing.SchemaVersion)
 	}
-	if pricing.CatalogAsOf != "2026-12-06" || pricing.FXAsOf != "2026-08-20" || pricing.USDCNYRate != "7.20" {
+	if pricing.CatalogAsOf != "2026-12-12" || pricing.FXAsOf != "2026-08-20" || pricing.USDCNYRate != "7.20" {
 		t.Fatalf("unexpected catalog metadata: %+v", pricing)
 	}
 	wantModels := []string{
@@ -55,6 +55,7 @@ func TestOfficialPricingV2TemplateMatrix(t *testing.T) {
 		"codex-auto-review", "gemini-3-flash", "gemini-3.1-flash-lite", "gemini-3.1-pro-low", "gemini-3.5-flash-lite",
 		"gemini-3.6-flash-high", "gemini-3.7-flash", "gemini-3.8-flash-high", "gemini-4-argon", "gemini-4-argon-high", "gemini-pro-agent", "gpt-5.4", "gpt-5.4-mini",
 		"gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol",
+		"gpt-6.3-astra",
 	}
 	gotModels := make([]string, 0, len(pricing.Models))
 	for model := range pricing.Models {
@@ -65,8 +66,9 @@ func TestOfficialPricingV2TemplateMatrix(t *testing.T) {
 		t.Fatalf("models = %v", gotModels)
 	}
 	type expected struct{ input, cached, write, output string }
-	// Prices match the official API catalog reviewed on 2026-10-17.
+	// GPT-6.3 Astra's discounted Batch rate does not apply to Flex requests.
 	short := map[string]map[string]expected{
+		"gpt-6.3-astra": {"default": {"8", "0.4", "10", "40"}, "priority": {"16", "0.8", "20", "80"}},
 		"gpt-6-astra":   {"default": {"10", "1", "12.5", "50"}, "flex": {"5", "0.5", "6.25", "25"}, "priority": {"20", "2", "25", "100"}},
 		"gpt-6-sol":     {"default": {"2", "0.2", "2.5", "10"}, "flex": {"1", "0.1", "1.25", "5"}, "priority": {"4", "0.4", "5", "20"}},
 		"gpt-6.2-astra": {"default": {"8", "0.4", "10", "40"}, "flex": {"4", "0.2", "5", "20"}, "priority": {"16", "0.8", "20", "80"}},
@@ -100,6 +102,7 @@ func TestOfficialPricingV2TemplateMatrix(t *testing.T) {
 		}
 	}
 	long := map[string]map[string]expected{
+		"gpt-6.3-astra": {"default": {"16", "0.8", "20", "60"}, "priority": {"32", "1.6", "40", "120"}},
 		"gpt-6-astra":   {"default": {"20", "2", "25", "75"}, "flex": {"10", "1", "12.5", "37.5"}, "priority": {"40", "4", "50", "150"}},
 		"gpt-6-sol":     {"default": {"4", "0.4", "5", "15"}, "flex": {"2", "0.2", "2.5", "7.5"}, "priority": {"8", "0.8", "10", "30"}},
 		"gpt-6.2-astra": {"default": {"16", "0.8", "20", "60"}, "flex": {"8", "0.4", "10", "30"}, "priority": {"32", "1.6", "40", "120"}},

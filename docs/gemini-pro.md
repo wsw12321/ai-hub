@@ -6,7 +6,7 @@
 > 命令行登录与回滚步骤都已不可用。当前流程见[兼容层升级规程](compatibility-upgrades.md)和
 > [运维手册](operations.md#cpa-插件镜像的升级与回退)。
 
-当前默认链路为客户端 → Gateway → CPA v8.1.17 → Antigravity。Gateway 管理模型和账号权限、并发、
+当前默认链路为客户端 → Gateway → CPA v8.1.22 → Antigravity。Gateway 管理模型和账号权限、并发、
 配额与账单，CPA 管理 OAuth、供应商协议和刷新。当前升级步骤见 [兼容层升级规程](compatibility-upgrades.md)。
 
 ## 当前 CPA 模型目录

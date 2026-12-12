@@ -54,7 +54,7 @@ jq -e '
     .residual_patch == "residual/cliproxy-plugin-only-selector.patch" and
     (.residual_patch_sha256 | test("^[0-9a-f]{64}$")) and
     (.model_catalog_sha256 | test("^[0-9a-f]{64}$")) and
-    .go_version == "1.26.11" and .automatic_updates == false and
+    .go_version == "1.26.12" and .automatic_updates == false and
     .image == ("codex-gateway-compat:" + .tag + "-" + .commit[:8] + "-" + .residual_patch_sha256[:16] + "-plugin")
 ' "$plugin_lock" >/dev/null || fail 'CPA source, residual patch and model catalog must remain locked together'
 cpa_version=$(jq -er .tag "$plugin_lock")
