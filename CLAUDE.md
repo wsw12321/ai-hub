@@ -8,7 +8,7 @@ A Go gateway ("百川阁", formerly "水源喵中转站") that sits between AI C
 
 ## Commands
 
-The toolchain is pinned to Go 1.26.11 (`go.mod` `toolchain`, CI, and every Dockerfile).
+The toolchain is pinned to Go 1.26.12 (`go.mod` `toolchain`, CI, and every Dockerfile).
 
 ```sh
 go build ./cmd/gateway

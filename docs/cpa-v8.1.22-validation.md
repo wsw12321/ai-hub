@@ -9,7 +9,7 @@
 ## 兼容性与模型目录
 
 - 镜像标签为 `codex-gateway-compat:v8.1.22-f5452296-8f3381084e4e1055-plugin`。
-  继续使用 Go 1.26.11、原有安全依赖下限与 `plugin-only` 选择器补丁。补丁无需重基。
+  保留 `plugin-only` 选择器补丁，无需重基。构建工具链与依赖的安全更新见下文。
 - [插件 ABI](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.22/sdk/pluginabi/types.go)
   的 schema 从 12 升至 13，响应拦截器和流式首部拦截器可选择不接收请求体。Gateway 插件使用
   `pluginabi.SchemaVersion` 注册，未启用这两种拦截器。插件源码和间接依赖均未变。
@@ -49,7 +49,21 @@ Fast 对应 `priority` 或 `fast`。官方半价仅适用于 Batch API，模型�
 与升级前解析得到的 JSON 完全相同。原有 29 条规则、兜底策略及汇率（USD/CNY 7.20，
 `fx_as_of` 为 `2026-08-20`）均保留。
 
-## 验证结果
+## CI 安全检查与修复
+
+[首次 CI](https://github.com/wsw12321/ai-hub/actions/runs/48939712892) 的镜像构建和插件测试通过，
+但 `govulncheck` 与 Trivy 发现以下漏洞。修复保留了原有扫描范围和失败条件。
+
+- 统一使用 Go 1.26.12，修复 `net/http` 的 GO-2026-7049、GO-2026-7051 和 GO-2026-7052。
+  本地使用 [Go 官方漏洞库快照](https://github.com/golang/vulndb/tree/e5e51932a629b0ea910fdd81d775600e770aa4dc/data/osv)
+  运行 `govulncheck v1.1.4`，Gateway 和插件模块均未检出可达漏洞。
+- CPA 和两种出口镜像使用的 Mihomo 均将 `github.com/klauspost/compress` 升至
+  `v1.20.2`，修复 CVE-2026-116591。Mihomo 的依赖补丁仅更新该模块及其校验和。
+- CPA 的 Debian 运行时显式升级 `libc6` 和 `libc-bin`，修复 CVE-2026-136270。
+  本地构建 `runtime-base` 后，`dpkg-query` 确认两个包的版本均为 `2.36-9+deb12u15`。
+  `scripts/lock-images.sh --check` 已核验全部镜像摘要。
+
+## 升级时的本地验证
 
 - 运行 `scripts/cpa-upgrade.py --dry-run`，核对了新旧标签指向、许可证、模型增删及补丁适用性。
   Compose 非生产配置通过 `scripts/validate-compose.sh` 和 `scripts/compose.sh config --quiet`。

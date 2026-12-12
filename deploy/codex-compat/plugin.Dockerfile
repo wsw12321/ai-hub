@@ -1,4 +1,4 @@
-ARG GOLANG_IMAGE=docker.io/library/golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0
+ARG GOLANG_IMAGE=docker.io/library/golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff
 ARG RUNTIME_IMAGE=docker.io/library/debian:bookworm-20260824-slim@sha256:88200866dfff7ea7f5cbcb6ec7c8a701889efe6fe859fe64d6990e4b07ea4171
 
 # Unmodified CPA plus the Gateway plugin. The build carries no feature patch:
@@ -11,12 +11,12 @@ FROM ${RUNTIME_IMAGE} AS runtime-base
 # arguments. Explicitly upgrade perl-base (DLA-4821-1), APT (CVE-2026-109518,
 # fixed in bookworm-security 2.6.2), Linux-PAM (CVE-2025-6020, fixed in
 # bookworm-security 1.5.2-6+deb12u3), zstd (CVE-2026-124851, fixed in
-# bookworm-security 1.5.4+dfsg2-5+deb12u1) and zlib (CVE-2026-85091,
-# fixed in 1:1.2.13.dfsg-1+deb12u1). The pinned base predates these
-# updates.
+# bookworm-security 1.5.4+dfsg2-5+deb12u1), zlib (CVE-2026-85091, fixed in
+# 1:1.2.13.dfsg-1+deb12u1) and glibc (CVE-2026-136270, fixed in
+# 2.36-9+deb12u15). The pinned base predates these updates.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libpcre2-8-0 netcat-openbsd perl-base util-linux apt libapt-pkg6.0 \
-        libpam0g libpam-modules libpam-modules-bin libpam-runtime libzstd1 zlib1g \
+        libpam0g libpam-modules libpam-modules-bin libpam-runtime libzstd1 zlib1g libc6 libc-bin \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' perl-base)" ge '5.36.0-7+deb12u4' \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' apt)" ge '2.6.2' \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libapt-pkg6.0)" ge '2.6.2' \
@@ -26,6 +26,8 @@ RUN apt-get update \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libpam-runtime)" ge '1.5.2-6+deb12u3' \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libzstd1)" ge '1.5.4+dfsg2-5+deb12u1' \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' zlib1g)" ge '1:1.2.13.dfsg-1+deb12u1' \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc6)" ge '2.36-9+deb12u15' \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc-bin)" ge '2.36-9+deb12u15' \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 10001 cliproxy \
     && useradd --system --no-create-home --uid 10001 --gid 10001 --shell /usr/sbin/nologin cliproxy \
@@ -65,11 +67,12 @@ RUN printf '%s  internal/registry/models/models.json\n' \
 
 # Security dependency floors, as ordinary module upgrades. A module upstream
 # already requires at or above its floor is left alone: go get with an older
-# version would downgrade it. DTLS v3.1.14 fixes CVE-2026-135388,
+# version would downgrade it. Compress v1.20.2 fixes CVE-2026-116591.
+# DTLS v3.1.14 fixes CVE-2026-135388,
 # CVE-2026-135389 and CVE-2026-135390.
 RUN set -eu; \
     for pin in \
-        github.com/klauspost/compress@v1.18.7 \
+        github.com/klauspost/compress@v1.20.2 \
         github.com/pion/dtls/v3@v3.1.14 \
         golang.org/x/crypto@v0.58.0 \
         golang.org/x/net@v0.62.0; do \
