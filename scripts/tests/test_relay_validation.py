@@ -344,6 +344,10 @@ else:
             "no mount": lambda m: gateway(m).pop("volumes"),
             "shared with CPA": lambda m: m["services"]["codex-compat"].setdefault("volumes", []).append(
                 dict(gateway(m)["volumes"][0])),
+            "writable version socket mount": lambda m: gateway(m)["volumes"][2].update(read_only=False),
+            "Docker socket as version source": lambda m: gateway(m)["volumes"][2].update(source="/run/docker.sock"),
+            "version socket shared with CPA": lambda m: m["services"]["codex-compat"]["volumes"].append(
+                dict(gateway(m)["volumes"][2])),
             "writable log socket mount": lambda m: gateway(m)["volumes"][1].update(read_only=False),
             "Docker socket as log source": lambda m: gateway(m)["volumes"][1].update(source="/run/docker.sock"),
             "log socket shared with CPA": lambda m: m["services"]["codex-compat"]["volumes"].append(

@@ -1,0 +1,26 @@
+[Unit]
+Description=Codex Gateway version manager
+Requires=codex-gateway-versions.socket
+After=codex-gateway-versions.socket docker.service network-online.target
+
+[Service]
+User=deploy
+SupplementaryGroups=docker
+WorkingDirectory=/srv/codex-gateway
+StateDirectory=codex-gateway-versions
+StateDirectoryMode=0700
+LoadCredential=github-token:/etc/codex-gateway-versions/github-token
+Environment=VERSION_TOKEN_FILE=%d/github-token
+Environment=VERSION_REPOSITORY=wsw12321/ai-hub
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=GIT_TERMINAL_PROMPT=0
+ExecStart=/usr/bin/python3 -E -s -B /usr/local/libexec/codex-gateway-versions/manager.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=read-only
+# restore-drill.sh bind mounts its temporary password from the host's /tmp.
+ReadWritePaths=/srv/codex-gateway /tmp
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK

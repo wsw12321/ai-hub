@@ -4,6 +4,9 @@
 （含 Gateway 插件）和账号出口运行时推送到 GitHub Container Registry（GHCR）。
 CI 不连接生产服务器。无论复用 PR 镜像还是完整重建，部署和回滚步骤都相同。
 
+已完成首次部署的服务器可安装[网页版本管理服务](version-management.md)，
+自动下载发布清单、校验镜像、备份演练和更新应用。下文保留手动流程。
+
 ## 1. 启用发布
 
 在仓库 **Actions → ci** 查看进度。

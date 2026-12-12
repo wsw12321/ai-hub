@@ -550,7 +550,9 @@ connector token 以精确 `0640` 保存为
 服务器资源较少或电脑上传镜像缓慢时，可以使用
 [GitHub Actions 构建并从 GHCR 免登录拉取](docs/ci-image-deployment.md)。
 合并到 `main` 后，CI 优先复用本仓库 PR 中通过全部检查且代码树一致的三个应用镜像，
-无法验证时自动完整重建并检查。服务器仍按 `main` 的部署清单和 digest 拉取，再手动更新服务。
+无法验证时自动完整重建并检查。服务器按 `main` 的部署清单和 digest 拉取。
+已有单机部署可安装[网页版本管理服务](docs/version-management.md)，由 Owner 在控制台选择提交，
+拉取镜像、加密备份、演练恢复并升级应用。网关会在备份、演练和切换期间停服。
 
 基础镜像由 [deploy/images.lock.env](deploy/images.lock.env) 中的 manifest digest
 锁定；CLIProxyAPI 的版本、commit、残余补丁和模型目录的 SHA-256 记录在
