@@ -12,8 +12,12 @@
 2026-10-17 同步当前官方 API 价格，GPT-6 Sol、GPT-6 Luna 各自采用官方独立报价，
 GPT-5.6 Sol 的 Standard/Flex/Fast 长短档采用当前促销价。此前 2026-09-16 恢复的
 GPT-5.6 Sol 历史价格不再作为模板报价。官方声明该促销价至少持续至 2026-11-21；
-到期前应再次复核，不推测后续价格。`catalog_as_of` 为 `2026-10-17`，本次同步
+到期前应再次复核，不推测后续价格。当时的 `catalog_as_of` 为 `2026-10-17`，该次同步
 不改变固定 USD/CNY 汇率及 `fx_as_of`。
+
+2026-12-12 仅为 [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
+增加 Standard 和 Fast 价格。`catalog_as_of` 更新至 `2026-12-12`，原有模型价格和汇率不变。
+报价来源及核对范围见 [v8.1.22 验证记录](cpa-v8.1.22-validation.md#新增定价)。
 
 CPA v8.0.48 起的上游 Codex 目录不再提供 `gpt-5.5`，模板随之移除该模型，价格未重新
 核对，`catalog_as_of` 不变；历史用量和账单保持可读，升级步骤见
@@ -25,7 +29,7 @@ ChatGPT Plus/Pro OAuth，而且内部零价和保守兜底都属于本地策略�
 
 ## 计价口径
 
-模板包含当前 Codex API 模型目录中的 `gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6.1-terra`、`gpt-6.1-sol`、
+模板包含当前 Codex API 模型目录中的 `gpt-6.3-astra`、`gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6.1-terra`、`gpt-6.1-sol`、
 `gpt-6-astra`、`gpt-6-sol`、`gpt-6-luna`、
 `gpt-5.6-sol`、`gpt-5.6-terra`、`gpt-5.6-luna`、`gpt-5.4`、
 `gpt-5.4-mini`，以及隐藏的 `codex-auto-review`。GPT-5.2 等未加入完整规则的模型
@@ -36,6 +40,8 @@ ChatGPT Plus/Pro OAuth，而且内部零价和保守兜底都属于本地策略�
 
 | 模型 / 服务层 | `<=272000` Token | `>272000` Token |
 | --- | --- | --- |
+| GPT-6.3 Astra Standard | `8 / 0.4 / 10 / 40` | `16 / 0.8 / 20 / 60` |
+| GPT-6.3 Astra Fast | `16 / 0.8 / 20 / 80` | `32 / 1.6 / 40 / 120` |
 | GPT-6.1 Sol Standard | `2 / 0.1 / 2.5 / 10` | `4 / 0.2 / 5 / 15` |
 | GPT-6.1 Sol Flex | `1 / 0.05 / 1.25 / 5` | `2 / 0.1 / 2.5 / 7.5` |
 | GPT-6.1 Sol Fast | `4 / 0.2 / 5 / 20` | `8 / 0.4 / 10 / 30` |
@@ -77,7 +83,11 @@ ChatGPT Plus/Pro OAuth，而且内部零价和保守兜底都属于本地策略�
 的最大输入为 272000，只配置短档；若上游仍报告更大输入，会记录缺失组合并用该
 模型最高已公布分量兜底。
 
-GPT-6.1、GPT-6 和 GPT-5.6 的 `cache_write_mode` 是 `separate`，按每款模型的
+GPT-6.3 Astra 的最大输入为 922,000 Token。超过 272,000 个输入 Token 时，整次请求按长档结算。
+Gateway 使用默认 30 分钟缓存写价，未单独区分 12 小时写入与音频用量。Fast 可用 `priority`
+或 `fast` 请求。官方半价限 Batch API，该模型不支持 Flex。
+
+GPT-6 系列和 GPT-5.6 的 `cache_write_mode` 是 `separate`，按每款模型的
 对应长短档和服务层独立定价：
 
 ```text

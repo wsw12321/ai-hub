@@ -99,6 +99,8 @@ func TestCPAV8ReviewedPricingBoundaries(t *testing.T) {
 		{"gpt-6.1-sol", "priority", 272_001, [4]string{"8", "0.40", "10", "30"}},
 		{"gpt-6.2-astra", "standard", 272_000, [4]string{"8", "0.4", "10", "40"}},
 		{"gpt-6.2-astra", "standard", 272_001, [4]string{"16", "0.8", "20", "60"}},
+		{"gpt-6.3-astra", "standard", 922_000, [4]string{"16", "0.8", "20", "60"}},
+		{"gpt-6.3-astra", "fast", 922_000, [4]string{"32", "1.6", "40", "120"}},
 		{"gpt-6.2-sol", "standard", 272_000, [4]string{"2", "0.1", "2.5", "10"}},
 		{"gpt-6.2-sol", "standard", 272_001, [4]string{"4", "0.2", "5", "15"}},
 		{"gpt-6.1-terra", "standard", 272_000, [4]string{"1", "0.05", "1.25", "5"}},
@@ -113,6 +115,11 @@ func TestCPAV8ReviewedPricingBoundaries(t *testing.T) {
 		got, err := snapshot.Select(tc.tier, tc.input)
 		if err != nil || got.FallbackReason != "" || [4]string{got.InputUSDPerMillion, got.CachedInputUSDPerMillion, got.CacheWriteUSDPerMillion, got.OutputUSDPerMillion} != tc.want {
 			t.Fatalf("%s/%s/%d: %+v, %v; want %v", tc.model, tc.tier, tc.input, got, err, tc.want)
+		}
+	}
+	for _, tier := range []string{"flex", "batch", "ultrafast"} {
+		if err := pricing.ValidateRequestedServiceTier("gpt-6.3-astra", tier); err == nil {
+			t.Fatalf("gpt-6.3-astra accepted %s", tier)
 		}
 	}
 	for _, model := range AntigravityModels() {

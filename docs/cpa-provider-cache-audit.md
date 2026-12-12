@@ -243,3 +243,9 @@ Codex 与 Claude 两行经过实测（真实 CPA 进程，同一个上游账号�
   Claude 新增的 Advisor 块归属表以 provider 与工具调用 ID 为键，保存凭证归属，用于判断是否应移除跨凭证的块。
   Copilot 与 xAI 的新状态对应 Gateway 未接入的 provider。原有的 Gemini 文本签名及 Claude 工具别名
   两处已记录缺口对应的文件无变化。`TestProviderSessionsAreCallerScoped` 通过。
+- **v8.1.17 → v8.1.22（2026-12-12）。** 同一范围的 `git grep` 从 310 处增加到 324 处。
+  `internal/cache`、`sdk/cliproxy/session`、Antigravity 推理重放作用域、Gemini 文本签名及
+  Claude 工具别名的实现均未变。Claude 新增按 `X-Opencode-Session-Id` 为子会话固定日期的逻辑，
+  Gateway 的请求头白名单不转发该头。Codex WebSocket 在原有连接内按响应 ID 保存推理强度，
+  更换连接时重置。新增的 Google Ultra 思考重放缓存按调用方、会话、凭证、端点和模型分区，
+  Meta 连接池按凭证、代理及用途等分区，Gateway 均未接入。详见 [v8.1.22 验证记录](cpa-v8.1.22-validation.md)。

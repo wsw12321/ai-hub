@@ -1,10 +1,18 @@
 # CPA 原生模型与定价迁移
 
-Gateway 使用 CLIProxyAPI **v8.1.17**（commit `b2e9927fc1f8be7e4c801f1bec58a8fe6c2a3f00`）
+Gateway 使用 CLIProxyAPI **v8.1.22**（commit `f54522960e1330dbc1f7431bc9c68d0f2ad31972`）
 的内置目录和账号模型发现结果。目录同步由 Gateway 启动时执行，`/v1/models` 仅返回同时满足价格、
 用户权限、API Key 白名单和上游账号能力的模型。Antigravity 默认使用 `gemini-3.8-flash-high`，
 请求使用账号实际提供的精确模型 ID。`ANTIGRAVITY_MODEL_ROUTES_JSON` 留空或为 `{}` 时启用全部已审模型，
 显式配置时仅启用列出的 ID。
+
+## v8.1.22 目录变更
+
+相较 v8.1.17，Codex Team、Plus 和 Pro 目录新增 `gpt-6.3-astra`，Free、Claude 和 Antigravity
+目录不变。Gateway 为新模型配置了 [Standard 和 Fast 价格](gpt-5.6-server-configuration.md#计价口径)。
+原有 29 条模型价格、已有授权和 Antigravity 排除规则不变。Gateway 启动时按现有目录同步规则
+默认启用新模型，并为已有用户补齐缺失的权限记录。受限 API Key 仍须满足白名单，实际可用性
+还取决于上游账号。详见 [v8.1.22 验证记录](cpa-v8.1.22-validation.md)。
 
 ## v8.1.17 Antigravity 目录与价格
 
