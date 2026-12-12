@@ -17,7 +17,60 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Only a push to main can reuse a PR run. Keep the cross-run download and
+  # Docker import on a disposable runner without registry write permissions.
+  reuse-images:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      ready: ${{ steps.stage.outcome == 'success' && steps.stage.outputs.artifact-id != '' }}
+    steps:
+      - name: Check out merged source
+        id: checkout
+        continue-on-error: true
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Find and verify the PR build or fall back to full CI
+        id: candidate
+        if: steps.checkout.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: python3 scripts/reuse-ci-images.py
+      - name: Import and re-export only the expected images
+        id: prepare
+        if: steps.candidate.outcome == 'success' && steps.candidate.outputs.build_revision != ''
+        continue-on-error: true
+        env:
+          BUILD_REVISION: ${{ steps.candidate.outputs.build_revision }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker load --input "$RUNNER_TEMP/pr-images.tar.gz" >/dev/null
+          sed -E "s/^(GATEWAY_IMAGE_TAG|GATEWAY_VERSION|GATEWAY_REVISION)=.*/\\1=$BUILD_REVISION/" deploy/env.example > .env
+          ./scripts/export-ci-images.sh "$BUILD_REVISION"
+      - name: Stage verified images in this run
+        id: stage
+        if: steps.prepare.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: reused-images-${{ github.sha }}
+          path: ${{ runner.temp }}/ci-images/
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
   go-test:
+    needs: reuse-images
+    if: ${{ !cancelled() && needs.reuse-images.outputs.ready != 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check out source
@@ -88,6 +141,8 @@ jobs:
           go test -race -count=1 ./...
 
   postgres-integration:
+    needs: reuse-images
+    if: ${{ !cancelled() && needs.reuse-images.outputs.ready != 'true' }}
     runs-on: ubuntu-24.04
     strategy:
       matrix:
@@ -146,6 +201,8 @@ jobs:
           exit 1
 
   go-security:
+    needs: reuse-images
+    if: ${{ !cancelled() && needs.reuse-images.outputs.ready != 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check out source
@@ -174,6 +231,8 @@ jobs:
         run: ../../../scripts/ci-go-tool.sh github.com/securego/gosec/v2/cmd/gosec@v2.22.8 -- -exclude-generated ./...
 
   supply-chain:
+    needs: reuse-images
+    if: ${{ !cancelled() && needs.reuse-images.outputs.ready != 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check out source
@@ -220,6 +279,8 @@ jobs:
           if-no-files-found: error
 
   containers:
+    needs: reuse-images
+    if: ${{ !cancelled() && needs.reuse-images.outputs.ready != 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check out source
@@ -376,20 +437,22 @@ jobs:
             --volume /var/run/docker.sock:/var/run/docker.sock \
             "$TRIVY_IMAGE" image --exit-code 1 --ignore-unfixed \
             --severity HIGH,CRITICAL "$account_egress_image"
-      - name: Export tested images for publication
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        shell: bash
-        run: |
-          set -euo pipefail
-          bundle=$RUNNER_TEMP/ci-images
-          mkdir -p "$bundle"
-          ./scripts/compose.sh config --format json | jq '{
-            gateway: .services.gateway.image,
-            "codex-compat": .services["codex-compat"].image,
-            "account-egress": .services["account-egress"].image
-          }' > "$bundle/local-images.json"
-          mapfile -t images < <(jq -er '.[]' "$bundle/local-images.json")
-          docker save "${images[@]}" | gzip -1 > "$bundle/images.tar.gz"
+      - name: Export tested images for ${{ github.sha }}
+        id: export
+        if: >-
+          (github.ref == 'refs/heads/main' && github.event_name != 'pull_request') ||
+          (github.event_name == 'pull_request' && github.base_ref == 'main' &&
+           github.event.pull_request.head.repo.full_name == github.repository)
+        run: ./scripts/export-ci-images.sh "$GITHUB_SHA"
+      - name: Save PR images for a matching merge
+        if: steps.export.outcome == 'success' && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tested-images-pr-${{ github.event.number }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/ci-images/images.tar.gz
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
       - name: Upload tested image bundle
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -401,8 +464,18 @@ jobs:
           if-no-files-found: error
 
   publish-images:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: [go-test, postgres-integration, go-security, supply-chain, containers]
+    needs: [reuse-images, go-test, postgres-integration, go-security, supply-chain, containers]
+    # A skipped check is acceptable only when the complete PR bundle is ready.
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
+      ((needs.reuse-images.result == 'success' && needs.reuse-images.outputs.ready == 'true' &&
+        needs.go-test.result == 'skipped' && needs.postgres-integration.result == 'skipped' &&
+        needs.go-security.result == 'skipped' && needs.supply-chain.result == 'skipped' &&
+        needs.containers.result == 'skipped') ||
+       (needs.reuse-images.outputs.ready != 'true' &&
+        needs.go-test.result == 'success' && needs.postgres-integration.result == 'success' &&
+        needs.go-security.result == 'success' && needs.supply-chain.result == 'success' &&
+        needs.containers.result == 'success'))
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -411,8 +484,10 @@ jobs:
       - name: Download tested image bundle
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: tested-images-${{ github.sha }}
+          name: ${{ needs.reuse-images.outputs.ready == 'true' && 'reused-images' || 'tested-images' }}-${{ github.sha }}
           path: ci-images
+      - name: Load images before registry login
+        run: docker load --input ci-images/images.tar.gz
       - name: Authenticate to GHCR
         shell: bash
         env:
@@ -428,17 +503,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker load --input ci-images/images.tar.gz
           repository=${GITHUB_REPOSITORY,,}
-          jq -n --arg revision "$GITHUB_SHA" --arg repository "$repository" '{
+          jq --arg revision "$GITHUB_SHA" --arg repository "$repository" '{
             schema_version: 1,
             revision: $revision,
+            build_revision: .build_revision,
+            tree_sha: .tree_sha,
             repository: $repository,
             platform: "linux/amd64",
             images: {}
-          }' > deployment-images.json
+          }' ci-images/bundle.json > deployment-images.json
           for service in gateway codex-compat account-egress; do
-            local_image=$(jq -er --arg service "$service" '.[$service]' ci-images/local-images.json)
+            local_image=$(jq -er --arg service "$service" '.images[$service]' ci-images/bundle.json)
             remote_image=ghcr.io/$repository/$service
             remote_tag=$remote_image:sha-$GITHUB_SHA
             docker tag "$local_image" "$remote_tag"
@@ -452,6 +528,7 @@ jobs:
           done
           {
             printf 'Published images for commit `%s` (linux/amd64).\n\n' "$GITHUB_SHA"
+            jq -r '"Build commit: `\(.build_revision)` · Git tree: `\(.tree_sha)`\n"' deployment-images.json
             jq -r '.images | to_entries[] | "- `" + .key + "`: `" + .value + "`"' deployment-images.json
             printf '\nDownload the deployment-images artifact and follow docs/ci-image-deployment.md.\n'
             printf '\nFor anonymous pulls, set all three GHCR packages to Public after the first publication.\n'

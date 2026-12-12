@@ -1,29 +1,38 @@
 # GitHub Actions 构建，服务器免登录拉取
 
-适用于 `linux/amd64` 服务器。代码推送到 `main` 后，现有 `ci` 工作流构建
-Gateway、CPA 兼容层（含 Gateway 插件）和账号出口运行时，运行测试及漏洞扫描。全部 CI
-检查通过后，`publish-images` 才将同一批镜像推送到 GitHub Container Registry
-（GHCR），不会重新构建，也不会连接生产服务器。
+适用于 `linux/amd64` 服务器。只有 `main` 的 `ci` 工作流会将 Gateway、CPA 兼容层
+（含 Gateway 插件）和账号出口运行时推送到 GitHub Container Registry（GHCR）。
+CI 不连接生产服务器。无论复用 PR 镜像还是完整重建，部署和回滚步骤都相同。
 
 ## 1. 启用发布
 
-将这次配置提交并推送到 `wsw12321/codex-gateway` 的 `main` 分支。在仓库
-**Actions → ci** 查看进度；也可以通过 **Run workflow** 选择 `main` 手动运行。
-PR 和其他分支的手动运行不会发布镜像。
+在仓库 **Actions → ci** 查看进度。
+
+1. 以 `main` 为目标的同仓库 PR 运行完整 CI。容器测试和漏洞扫描通过后，
+   `containers` 将镜像包 `tested-images-pr-*` 保存 7 天。PR 不发布镜像。
+2. 合并后，`main` 的 `reuse-images` 用只读权限确认对应 PR 的最新运行及五项检查
+   全部通过，核对临时合并提交的父提交、最终代码树和镜像包的 SHA-256。验证通过后，
+   它按 `main` 的 Compose 配置重新导出这三个镜像，交给 `publish-images` 发布。
+   此时 `main` 的五项检查显示为跳过，软件物料清单（`sbom`）保留在原 PR 运行中。
+3. 来自 fork 的 PR、直接推送、`ci.yml` 变更、代码树不一致、产物缺失或过期，
+   以及其他无法验证或导入镜像的情况，都会在 `main` 重新构建并执行全部检查，
+   全部通过后才发布。
+
+需要强制完整重建时，在 **Run workflow** 选择 `main`。手动运行其他分支不会发布镜像。
 
 发布使用 GitHub 自动提供的 `GITHUB_TOKEN`，只有发布任务具有
 `packages: write` 权限，不需要配置 PAT、服务器 SSH 密钥或生产环境 secret。
 如果账户或组织限制了 Actions/Packages，需要在相应设置中允许该工作流发布。
 
-三个镜像地址如下，`<完整 Git SHA>` 对应本次 CI 的提交：
+三个镜像的标签始终使用本次发布的 `main` 提交号。
 
 ```text
-ghcr.io/wsw12321/codex-gateway/gateway:sha-<完整 Git SHA>
-ghcr.io/wsw12321/codex-gateway/codex-compat:sha-<完整 Git SHA>
-ghcr.io/wsw12321/codex-gateway/account-egress:sha-<完整 Git SHA>
+ghcr.io/wsw12321/ai-hub/gateway:sha-<完整 Git SHA>
+ghcr.io/wsw12321/ai-hub/codex-compat:sha-<完整 Git SHA>
+ghcr.io/wsw12321/ai-hub/account-egress:sha-<完整 Git SHA>
 ```
 
-其他 GitHub 仓库运行时，地址中的 `wsw12321/codex-gateway` 自动替换为该仓库的
+其他 GitHub 仓库运行时，地址中的 `wsw12321/ai-hub` 自动替换为该仓库的
 小写 owner/repository。
 
 镜像发布产物只包含构建完成的应用镜像。`.env`、`deploy/secrets/`、备份和
@@ -36,9 +45,7 @@ GitHub 新建镜像包默认是 Private，即使代码仓库本身是公开的�
 可见性。首次 `publish-images` 成功后：
 
 1. 打开 GitHub 个人主页的 **Packages**。
-2. 分别打开 `codex-gateway/gateway`、`codex-gateway/codex-compat`、
-   `codex-gateway/account-egress`。以前发布过的 `codex-gateway/antigravity-bridge` 已不再
-   发布，可以删除。
+2. 分别打开 `ai-hub/gateway`、`ai-hub/codex-compat`、`ai-hub/account-egress`。
 3. 进入 **Package settings → Danger Zone → Change visibility → Public**。
 
 完成后，服务器无需 `docker login` 即可下载。包会一直保持公开，后续版本不必重复
@@ -47,17 +54,27 @@ GitHub 新建镜像包默认是 Private，即使代码仓库本身是公开的�
 
 ## 3. 下载本次发布清单
 
-在成功运行的 **Actions → ci → Artifacts** 下载
-`deployment-images-<完整 Git SHA>`，解压获得 `deployment-images.json`。
-它只包含提交号、平台和三个镜像的 SHA256 digest，体积很小，可以从电脑上传：
+在 **Actions → ci** 打开 `main` 发布成功的运行，从 **Artifacts** 下载
+`deployment-images-<完整 Git SHA>`，解压获得 `deployment-images.json`。清单仍为
+`schema_version: 1`，包含仓库、平台和三个镜像的 SHA-256 digest。
+
+- `revision` 是部署用的 `main` 提交号。服务器检出、`.env` 和本地标签仍使用它。
+- `build_revision` 是实际构建提交号。复用时它是 PR 的临时合并提交号，
+  因此 Gateway 启动日志和 `gateway version` 显示的值可能与 `revision` 不同。
+- `tree_sha` 是构建和部署提交共有的 Git 代码树哈希。拉取前脚本会核对
+  `HEAD^{tree}`，无需服务器检出临时提交。
+
+历史 v1 清单仍可使用。新字段 `build_revision` 和 `tree_sha` 必须成对出现。
+
+只需将清单上传到服务器。上传和下方拉取命令请使用相同的实际文件路径。
 
 ```sh
 scp deployment-images.json wsw@45.91.81.12:/tmp/deployment-images.json
 ```
 
-保留这份清单。CI 中清单默认保留 90 天；中转用的 `tested-images-*` 大文件只保留
-1 天，不是服务器部署所需的文件。服务器按清单中的 digest 拉取，避免同名标签
-重新发布导致内容变化。
+请保留清单以便回滚。CI 中清单保留 90 天，`main` 中转用的 `tested-images-<SHA>`
+或 `reused-images-<SHA>` 只保留 1 天。服务器按清单中的 digest 拉取，
+避免同名标签重新发布导致内容变化。
 
 ## 4. 在服务器拉取镜像
 

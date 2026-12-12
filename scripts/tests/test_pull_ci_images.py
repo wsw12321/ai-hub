@@ -9,6 +9,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 REVISION = "a" * 40
+BUILD_REVISION = "b" * 40
+TREE_SHA = "c" * 40
 SERVICES = ("gateway", "codex-compat", "account-egress")
 
 
@@ -47,6 +49,7 @@ class PullCIImagesTests(unittest.TestCase):
             os.environ,
             PATH=f"{self.root / 'bin'}:{os.environ['PATH']}",
             CI_TEST_HEAD=REVISION,
+            CI_TEST_TREE=TREE_SHA,
             CI_TEST_CONFIG=str(self.root / "config.json"),
             CI_TEST_DOCKER_LOG=str(self.log),
         )
@@ -56,7 +59,14 @@ class PullCIImagesTests(unittest.TestCase):
         )
         self.write_executable(
             "bin/git",
-            '#!/bin/sh\nset -eu\nprintf "%s\\n" "$CI_TEST_HEAD"\n',
+            """#!/bin/sh
+set -eu
+case "$4" in
+    HEAD) echo "$CI_TEST_HEAD" ;;
+    'HEAD^{tree}') echo "$CI_TEST_TREE" ;;
+    *) exit 1 ;;
+esac
+""",
         )
         self.write_executable(
             "bin/docker",
@@ -101,7 +111,18 @@ elif args[0] != 'tag':
         )
         return result, calls
 
-    def test_pulls_all_digests_before_retagging_without_starting_services(self):
+    def test_legacy_manifest_pulls_all_digests_before_retagging_without_starting_services(self):
+        self.assert_successful_import()
+
+    def test_pr_build_uses_deployment_revision_for_checkout_config_and_local_tags(self):
+        self.manifest.update(build_revision=BUILD_REVISION, tree_sha=TREE_SHA)
+        self.assert_successful_import()
+
+    def test_main_build_with_matching_tree(self):
+        self.manifest.update(build_revision=REVISION, tree_sha=TREE_SHA)
+        self.assert_successful_import()
+
+    def assert_successful_import(self):
         result, calls = self.run_pull()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
@@ -117,6 +138,48 @@ elif args[0] != 'tag':
                 calls[len(SERVICES) * 2 + index],
                 ["tag", self.manifest["images"][service], self.config["services"][service]["image"]],
             )
+
+    def test_rejects_incomplete_or_invalid_build_metadata_before_docker(self):
+        legacy = self.manifest
+        for metadata in (
+            {"build_revision": BUILD_REVISION},
+            {"tree_sha": TREE_SHA},
+            {"build_revision": None, "tree_sha": None},
+            {"build_revision": BUILD_REVISION.upper(), "tree_sha": TREE_SHA},
+            {"build_revision": BUILD_REVISION, "tree_sha": TREE_SHA[:-1]},
+            {"build_revision": BUILD_REVISION, "tree_sha": TREE_SHA + "\n"},
+        ):
+            with self.subTest(metadata=metadata):
+                self.manifest = {**legacy, **metadata}
+                result, calls = self.run_pull()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("invalid deployment manifest", result.stderr)
+                self.assertEqual(calls, [])
+
+    def test_rejects_mismatched_tree_before_docker(self):
+        self.manifest.update(build_revision=BUILD_REVISION, tree_sha="d" * 40)
+        result, calls = self.run_pull()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("tree_sha", result.stderr)
+        self.assertEqual(calls, [])
+
+    def test_matching_tree_does_not_allow_checkout_of_the_build_revision(self):
+        self.manifest.update(build_revision=BUILD_REVISION, tree_sha=TREE_SHA)
+        self.env["CI_TEST_HEAD"] = BUILD_REVISION
+        result, calls = self.run_pull()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("check out commit", result.stderr)
+        self.assertEqual(calls, [])
+
+    def test_rejects_compose_config_using_the_pr_build_revision(self):
+        self.manifest.update(build_revision=BUILD_REVISION, tree_sha=TREE_SHA)
+        gateway = self.config["services"]["gateway"]
+        gateway["image"] = f"codex-gateway-gateway:{BUILD_REVISION}"
+        gateway["build"]["args"].update(REVISION=BUILD_REVISION, VERSION=BUILD_REVISION)
+        result, calls = self.run_pull()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("GATEWAY_IMAGE_TAG", result.stderr)
+        self.assertEqual(calls, [])
 
     def test_rejects_mutable_tags_before_docker(self):
         self.manifest["images"]["gateway"] = "ghcr.io/example/gateway/gateway:latest"

@@ -201,8 +201,9 @@ class WorkflowTests(unittest.TestCase):
     def test_ci_runs_on_the_proposal_and_cannot_publish_it(self):
         self.assertIn('gh workflow run ci.yml --ref "$BRANCH"', self.workflow)
         self.assertIn("\n  workflow_dispatch:\n", self.ci)
-        publish = self.ci[self.ci.index("\n  publish-images:\n"):]
-        self.assertIn("    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'\n", publish)
+        publish = self.ci.split("\n  publish-images:\n", 1)[1].split("    steps:", 1)[0]
+        self.assertIn("github.ref == 'refs/heads/main' && github.event_name != 'pull_request'",
+                      " ".join(publish.split()))
         # The branch name the script reports is the one the workflow pushes
         # and the one stale proposals are recognized by.
         self.assertIn('startswith("automation/cpa-")', self.workflow)

@@ -15,10 +15,15 @@ test -f "$manifest" || fail "manifest not found: $manifest"
 command -v jq >/dev/null 2>&1 || fail 'jq is required'
 command -v docker >/dev/null 2>&1 || fail 'Docker is required'
 
-# Accept only the three digest-pinned application images from one GHCR repo.
-jq -e '
+# Older v1 manifests have neither build field. New ones must include both.
+jq -se '
+  def git_sha: type == "string" and test("^[0-9a-f]{40}\\z");
+  select(length == 1) | .[0] |
   .schema_version == 1 and
-  (.revision | type == "string" and test("^[0-9a-f]{40}$")) and
+  (.revision | git_sha) and
+  (if has("build_revision") or has("tree_sha") then
+     (.build_revision | git_sha) and (.tree_sha | git_sha)
+   else true end) and
   (.repository | type == "string" and test("^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9_.-]*$")) and
   .platform == "linux/amd64" and
   (.images | keys | sort) == ["account-egress", "codex-compat", "gateway"] and
@@ -36,6 +41,14 @@ done
 
 test "$(git -C "$root" rev-parse HEAD)" = "$revision" || \
     fail "check out commit $revision before importing its images"
+
+# A PR build may come from a temporary merge commit unavailable on the server.
+# Its tree must match the deployment commit, which still owns the local tags.
+tree_sha=$(jq -er '.tree_sha // ""' "$manifest")
+if [ -n "$tree_sha" ]; then
+    test "$(git -C "$root" rev-parse 'HEAD^{tree}')" = "$tree_sha" || \
+        fail "manifest tree_sha does not match the tree of $revision"
+fi
 
 config=$(mktemp)
 trap 'rm -f "$config"' EXIT HUP INT TERM
